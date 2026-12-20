@@ -17,7 +17,7 @@ GearGeeks takes the opposite approach:
 - **Safe by design.** Cleanup is provider-scoped, previewed, dry-run, explicitly confirmed, revalidated, and audited.
 - **Transparent.** Users see what will happen, where, how much space is involved, and whether recovery is possible — before anything is executed.
 - **Cross-platform with clear adapters.** Platform differences are isolated rather than papered over.
-- **No mandatory privileged daemon.** Elevation is requested only when necessary, on demand, and for a narrowly scoped operation using native platform mechanisms.
+- **No elevation in P0.** The first delivery never requests sudo/Polkit or uses a privileged helper/daemon. Any future elevated capability requires a separate threat model and approval.
 
 ## Initial Product Focus
 
