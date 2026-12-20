@@ -1,6 +1,6 @@
 # Project Identity
 
-**Status:** Draft product documentation — pre-implementation. No application code exists yet.
+**Status:** Draft product documentation — pre-implementation. Product-owner decisions are recorded in [Owner Decision Log](../reviews/owner-decision-log.md); no application code exists yet.
 
 ## At a Glance
 
@@ -187,3 +187,15 @@ The following questions require product-owner approval. Each affects documentati
 - [Cleanup Safety Policy](../security/cleanup-safety-policy.md)
 - [Storage Module Architecture](../architecture/storage-module-architecture.md)
 - [Contributing Guide](../../CONTRIBUTING.md)
+
+
+## 10. Owner Decision Addendum — 2026-12-21
+
+See [Owner Decision Log](../reviews/owner-decision-log.md) for the authoritative record.
+
+- License selected: Apache License 2.0. The repository still requires the canonical LICENSE file before the license grant is complete.
+- P0 platform: Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop, x86_64. GNOME officially tested; other desktop environments best-effort.
+- P0 filesystem: ext4 official; XFS/Btrfs/NTFS/exFAT scan-only best-effort. External drives scan-only; network filesystems, Ubuntu Server, WSL, ARM64, Windows, and macOS outside P0.
+- Technology direction: Go 1.26 minimum, Go 1.27 development/CI (compatibility validation pending), Wails v3, React 19, TypeScript, Tailwind CSS 4.
+- P0 is rootless and offline-first; no elevation, telemetry, usage tracking, or remote crash reporting.
+- These decisions do not mean the platform adapters, Wails integration, provider paths, or cleanup safety mechanisms have been implemented or verified.
