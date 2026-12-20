@@ -14,6 +14,7 @@
   - **Important** — can be decided during early implementation, but must be resolved before the associated acceptance sign-off.
   - **Deferred** — can be postponed beyond the first usable release.
 - **Owner approval required** indicates whether the product owner must explicitly approve the decision (legal/product/scope/safety policy), as opposed to an engineering/architecture choice that can be settled by maintainers under approved principles.
+- Where an owner decision is recorded, the **Current status** cell and [Owner Decision Log](owner-decision-log.md) supersede the reviewer's original **Recommended option** text; the latter is retained as historical review context.
 - **Current status:** Owner decisions recorded for D-01, D-03, D-04, D-11, D-12, D-14, D-17, D-18, D-22, D-26, D-28, and D-30. D-04, D-18, and D-28 retain technical/platform validation gates. D-31 is not fully approved. Other entries remain open unless the Owner Decision Log explicitly says otherwise.
 - The independent review remains a historical assessment of the repository as reviewed on 2026-12-20. Subsequent decisions are recorded separately and do not imply that implementation, testing, or ADR ratification is complete.
 
