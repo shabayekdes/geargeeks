@@ -2,7 +2,7 @@
 
 **Your PC, Under Control.**
 
-GearGeeks is a cross-platform desktop application for managing, analyzing, monitoring, and maintaining Windows, macOS, and Linux computers. It is designed for everyday computer users, software developers, and advanced users and system administrators.
+GearGeeks is a cross-platform desktop application for managing, analyzing, monitoring, and maintaining computers. The approved P0 support target is Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop on x86_64; Windows and macOS are future platform targets, not current support claims. It is designed for everyday computer users, software developers, and advanced users and system administrators.
 
 > **Project status: documentation phase (pre-implementation).**
 > This repository currently contains product and engineering documentation only. No Go code, Wails bindings, React components, or runnable application exist yet. Specifications and proposed decisions in this repository are drafts pending approval and are not implementation commitments.
@@ -63,7 +63,7 @@ None of these modules is implemented yet. M03 and M04 together form the first de
 | Frontend | React + TypeScript |
 | Styling | Tailwind CSS |
 
-These technologies are the stated stack for the project. Detailed version floors, supported OS versions, and build tooling have not been approved yet (see the open questions in [Project Identity](docs/product/project-identity.md)).
+The approved direction is Go (minimum 1.26; development/CI 1.27, subject to compatibility validation), Wails v3, React 19, TypeScript, and Tailwind CSS 4. See the [Owner Decision Log](docs/reviews/owner-decision-log.md) for the P0 platform matrix and validation gates.
 
 ## Documentation
 
@@ -88,4 +88,9 @@ Do not open a public issue for a potential data-loss or privilege-escalation fla
 
 ## License
 
-No license has been selected yet. Until a license is added, the repository is not licensed for redistribution or reuse. License selection is tracked as an open question in [Project Identity](docs/product/project-identity.md#open-questions).
+Apache License 2.0 has been selected by the project owner. The canonical LICENSE file still needs to be added; until that file is present, do not treat this repository as having a complete license grant. See the [Owner Decision Log](docs/reviews/owner-decision-log.md).
+
+
+## Current P0 Platform Scope
+
+See [Owner Decision Log](docs/reviews/owner-decision-log.md) for the authoritative platform/filesystem matrix, safety gates, and unresolved technical validation. The historical independent review is retained unchanged.
