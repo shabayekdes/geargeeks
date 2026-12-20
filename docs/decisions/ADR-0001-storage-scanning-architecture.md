@@ -1,8 +1,8 @@
 # ADR-0001: Storage Scanning Architecture
 
-- **Status:** Proposed — pending product-owner/engineering approval
+- **Status:** Proposed — owner decisions recorded; engineering ratification and feasibility evidence pending
 - **Date:** 2026-12-20
-- **Deciders:** Project owner (TBD)
+- **Deciders:** Project owner (decision log 2026-12-21); engineering ratification pending
 - **Related:** [Storage Analyzer Specification](../specifications/storage-management/storage-analyzer.md) · [Acceptance Criteria](../specifications/storage-management/acceptance-criteria.md) · [Storage Module Architecture](../architecture/storage-module-architecture.md) · [ADR-0004](ADR-0004-cross-platform-filesystem-abstraction.md)
 
 ## Context
@@ -129,3 +129,29 @@ This decision is realized and checked by the Storage Analyzer acceptance criteri
 - [Acceptance Criteria](../specifications/storage-management/acceptance-criteria.md)
 - [ADR-0004 — Cross-Platform Filesystem Abstraction](ADR-0004-cross-platform-filesystem-abstraction.md)
 - [Ubuntu Cleanup Reference Scenarios](../testing/ubuntu-cleanup-reference-scenarios.md)
+
+
+---
+
+## Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../reviews/owner-decision-log.md). This ADR remains Proposed pending engineering ratification and feasibility evidence.
+
+### Scan result retention (D-11)
+- Retain the latest 30 scan summaries per user in local SQLite (WAL, transactions, restrictive permissions); remove older summaries automatically and allow manual deletion.
+- Persist summaries/statistics only. Per-file paths, names, sizes, and detailed directory/file results are session-scoped and removed when the application closes.
+- Store UTC timestamps, scan ID, duration, status, scanned file/directory counts, analyzed size, category counts, errors/warnings, stable category IDs, and a schema version.
+- P0 summary comparison and summary-only JSON/CSV/HTML export are supported. Export is local, user-initiated, path/name-free, and requires destination/overwrite confirmation. Import is deferred.
+- Startup integrity checks attempt recovery; if recovery fails, quarantine the damaged database and create a new one without silently deleting the damaged database.
+
+### Hard-link accounting (D-28)
+- Count physical allocation once within a Scan Root while retaining all discovered paths for display. Overlapping roots must not double-count.
+- Report Logical Size and Allocated Size separately. Reclaimed-space measurement is independent of logical size.
+- Use a bounded strategy; if exact deduplication cannot be completed within resource limits, report it as incomplete rather than silently publishing inaccurate totals. Benchmark and fixture evidence is required.
+
+### Session consistency
+- One active scan per user/application instance. Each scan has a unique ID and monotonically increasing event sequence numbers.
+- The backend is authoritative. The frontend ignores stale/duplicate events and recovers sequence gaps from a backend snapshot.
+- Cancellation is cooperative; a new scan cannot start until the prior scan has fully stopped and released its resources.
+- Detailed scan data is ephemeral; durable history contains summaries only.
+- Numeric resource budgets, detailed file taxonomy/exclusions, and final Go package/interface layout remain engineering work.
