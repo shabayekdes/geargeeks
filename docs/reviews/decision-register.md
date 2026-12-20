@@ -136,6 +136,6 @@ All 133 source identifiers appear in the register tables and are verified by the
 
 Owner decisions and validation/ratification boundaries are maintained in [Owner Decision Log](owner-decision-log.md). D-31 remains open pending engineering decisions on the exact Go package tree, interface ownership, persistence port placement, and typed error taxonomy.
 
-No decision in this register has been approved. The product owner should treat the **Blocking** table as the prerequisite list for implementation; the reviewer's recommended options are starting points for owner decisions and may be overridden with documented rationale. Any override that weakens a MUST-level safety invariant requires an approved ADR and explicit security/product-owner review per the [Cleanup Safety Policy](../security/cleanup-safety-policy.md).
+Owner decisions for the listed IDs are recorded in the [Owner Decision Log](owner-decision-log.md). D-31 remains partially unresolved; technical validation, ADR ratification, and implementation evidence remain mandatory before affected capabilities can ship. Any override that weakens a MUST-level safety invariant requires an approved ADR and explicit security/product-owner review per the [Cleanup Safety Policy](../security/cleanup-safety-policy.md).
 
 
