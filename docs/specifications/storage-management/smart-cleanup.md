@@ -334,3 +334,33 @@ History is append-only from the application's perspective. Clearing history requ
 - [ADR-0002 — Cleanup Safety Model](../../decisions/ADR-0002-cleanup-safety-model.md)
 - [ADR-0003 — Cache Provider Registry](../../decisions/ADR-0003-cache-provider-registry.md)
 - [Ubuntu Cleanup Reference Scenarios](../../testing/ubuntu-cleanup-reference-scenarios.md)
+
+
+---
+
+## 14. Owner Decision and Safety Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../../reviews/owner-decision-log.md). This addendum supersedes conflicting open-question proposals for D-12, D-14, D-17, D-26, D-30 and the mandatory safety contracts.
+
+### Confirmation token (D-14)
+Every cleanup requires a separate single-use token bound to the exact preview ID, immutable manifest hash, provider/scope, and issue/expiry timestamps. Token expiry is five minutes. Generate with a CSPRNG; retain in memory only; never log or persist it. Claim atomically before mutation. Invalidate on expiry, reuse, cancellation, application/session close, or relevant provider/scope/selection/policy change. Expiry after execution has started does not interrupt that in-flight operation. A failed/cancelled token is never reactivated.
+
+### Audit durability (D-12)
+P0 audit covers cleanup attempts only and retains the latest 100 operations. Use local SQLite WAL with synchronous FULL and a hash chain/checkpoint. Persist In Progress intent before the first mutation and persist confirmed per-item outcomes and a terminal state. Reconcile orphaned In Progress records to Interrupted at startup. Do not store paths or filenames. Corrupt/tampered/untrusted audit state blocks cleanup; do not auto-repair. Failure to durably store pre-execution intent means no mutation begins. A hash chain is tamper-evident, not protection from a local administrator rewriting the entire store.
+
+### Cleanup scope, protected paths, and elevation
+- No general Force Cleanup or user override of protected paths in P0. Only trusted built-in providers may use narrowly enumerated reviewed exceptions.
+- Protection is hierarchical, identity-aware, and default-deny. Symlinks are not followed; mount boundaries are not crossed; unknown/unverifiable targets are protected.
+- No sudo, Polkit, UAC, privileged helper, or privileged daemon in P0. Any provider that needs elevation is disabled. Future elevation requires a separate threat model and ADR.
+
+### Concurrency and session safety (D-30)
+One cleanup at a time; conflicting/overlapping target scopes are serialized or rejected. Use OS-level locks for single-instance and operation coordination; do not rely on PID files alone. Backend is authoritative. Use unique session/operation IDs and monotonic event sequence numbers. Exactly one terminal outcome per session; terminal state cannot later change. Cancellation stops scheduling new destructive work, waits for in-flight safe actions, and records accurate partial outcomes. Do not start a second operation until the prior operation has stopped.
+
+### Mandatory safe mutation (C-01)
+Cleanup may be enabled only where the adapter uses stable handles and handle-relative validation/mutation, no-follow semantics, mount/identity revalidation, and fail-closed behavior. A path-only check-then-delete sequence is not sufficient. The adapter must have adversarial race and negative tests; unsupported combinations remain scan-only.
+
+### Recursive provider execution (C-02)
+Do not use generic recursive directory deletion. Build an immutable per-entry manifest; bind its hash to preview and token. Revalidate each entry immediately before mutation. New, changed, unexpected, protected, linked, or unverifiable entries are skipped or safely stop execution under the provider contract. Provider scope cannot expand during execution. Record per-item outcomes without personal paths.
+
+### Explicit release gate
+These policy decisions do not authorize the cleanup executor to ship. Cleanup remains disabled until the safe-mutation contract, recursive manifest behavior, protected-root resolver, token atomicity, audit durability, and race/crash tests are implemented and pass on the exact supported platform/filesystem combination.
