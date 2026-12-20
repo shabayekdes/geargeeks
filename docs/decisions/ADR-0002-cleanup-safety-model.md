@@ -1,8 +1,8 @@
 # ADR-0002: Cleanup Safety Model
 
-- **Status:** Proposed — pending product-owner/engineering approval
+- **Status:** Proposed — owner decisions recorded; safety contracts, tests, and formal ratification pending
 - **Date:** 2026-12-20
-- **Deciders:** Project owner (TBD)
+- **Deciders:** Project owner (decision log 2026-12-21); engineering/security ratification pending
 - **Related:** [Cleanup Safety Policy](../security/cleanup-safety-policy.md) · [Smart Cleanup Specification](../specifications/storage-management/smart-cleanup.md) · [Protected Paths](../specifications/storage-management/protected-paths.md) · [Acceptance Criteria](../specifications/storage-management/acceptance-criteria.md) · [ADR-0003](ADR-0003-cache-provider-registry.md)
 
 ## Context
@@ -158,3 +158,40 @@ This decision is enforced by all Smart Cleanup acceptance criteria (AC-SC-01 thr
 - [Storage Module Architecture](../architecture/storage-module-architecture.md)
 - [ADR-0003 — Cache Provider Registry](ADR-0003-cache-provider-registry.md)
 - [Ubuntu Cleanup Reference Scenarios](../testing/ubuntu-cleanup-reference-scenarios.md)
+
+
+---
+
+## Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../reviews/owner-decision-log.md). This ADR remains Proposed until the engineering safety contracts and tests are complete and it is formally ratified.
+
+### Approved P0 policy
+- No general Force Cleanup or protected-path override. Only trusted built-in providers may use narrowly enumerated, reviewed exceptions (D-17).
+- No elevation, sudo, Polkit, helper binary, or privileged daemon in P0 (D-26). Any future elevated capability requires a separate threat model and ADR.
+- Every cleanup requires a separate single-use confirmation token bound to the exact preview/manifest hash. Token lifetime is five minutes, in-memory only, CSPRNG-generated, atomically claimed, and invalidated by expiry, reuse, cancellation, session close, or relevant provider/scope/policy changes (D-14).
+- One cleanup execution at a time; overlapping scopes are serialized or rejected. Single-instance and operation coordination use OS-level locks, not PID files alone (D-30).
+- Audit intent must be durably stored before the first mutation. Untrusted/corrupt audit state or inability to persist the intent blocks cleanup (D-12).
+
+### Mandatory safe-mutation contract (C-01)
+For any platform/filesystem combination where cleanup is enabled:
+- Use stable directory/file handles and handle-relative validation/mutation wherever the OS exposes them.
+- A path-only check followed by path-only deletion is not an acceptable safety boundary.
+- Do not follow symlinks/reparse points. Revalidate object identity, ancestry, mount identity, protection verdict, and provider scope immediately before each mutation.
+- Unknown or unverifiable identity/capability fails closed. Cleanup is disabled where this contract cannot be implemented and tested.
+- Document residual OS/filesystem race limitations; never claim absolute or impossible-to-bypass safety.
+
+### Recursive provider cleanup contract (C-02)
+- Cleanup is driven by an immutable per-entry manifest, not generic recursive directory deletion.
+- Each entry binds provider ID, approved root/scope, relative path, object identity/type, size, and relevant metadata.
+- Bind the manifest hash to preview and confirmation. Revalidate each entry immediately before mutation.
+- New, changed, unexpected, protected, linked, or unverifiable entries are skipped or cause a safe stop under the provider contract.
+- A provider cannot expand its approved scope at execution time. Audit per-item outcomes without personal paths.
+
+### Protected-root resolution (C-03)
+Protection is hierarchical, default-deny, and based on platform-resolved identity and mount/filesystem facts, not path strings alone. Do not follow symlinks or cross mount boundaries. Unknown/unverifiable targets are protected. The D-18 catalogue is normative for the P0 Ubuntu matrix, subject to platform-specific negative fixtures.
+
+### Audit and failure behavior
+P0 audit uses local SQLite WAL with synchronous FULL, latest 100 operations, hash chain/checkpoint, and startup reconciliation of orphaned In Progress records as Interrupted. Audit contains no paths or filenames. Corrupt, tampered, or untrusted audit state blocks cleanup; do not auto-repair. If durable pre-execution intent cannot be written, no destructive action may begin.
+
+These decisions do not authorize cleanup implementation yet. The contracts require implementation, adversarial race/crash tests, and platform evidence before any cleanup capability is enabled.

@@ -1,8 +1,8 @@
 # ADR-0003: Cache Provider Registry
 
-- **Status:** Proposed — pending product-owner/engineering approval
+- **Status:** Proposed — owner decisions recorded; provider evidence and formal ratification pending
 - **Date:** 2026-12-20
-- **Deciders:** Project owner (TBD)
+- **Deciders:** Project owner (decision log 2026-12-21); engineering ratification pending
 - **Related:** [Cache Providers Specification](../specifications/storage-management/cache-providers.md) · [Smart Cleanup Specification](../specifications/storage-management/smart-cleanup.md) · [Cleanup Safety Policy](../security/cleanup-safety-policy.md) · [ADR-0002](ADR-0002-cleanup-safety-model.md)
 
 ## Context
@@ -137,3 +137,22 @@ The initial package layout places registry mechanics and provider definitions un
 - [Cleanup Safety Policy](../security/cleanup-safety-policy.md)
 - [ADR-0002 — Cleanup Safety Model](ADR-0002-cleanup-safety-model.md)
 - [Acceptance Criteria](../specifications/storage-management/acceptance-criteria.md)
+
+
+---
+
+## Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../reviews/owner-decision-log.md). This ADR remains Proposed pending provider evidence and engineering ratification.
+
+### P0 provider policy (D-22)
+- P0 uses built-in, compiled-in providers only. External plugins and user-defined providers are excluded.
+- Scan capability and cleanup capability are separate. The generic storage scanner is scan-only and never authorizes deletion.
+- Provider paths and scopes are fixed by reviewed definitions; users may enable/disable a provider but cannot edit paths or widen scope.
+- No provider is enabled for cleanup until exact paths, supported OS/filesystem versions, application-version assumptions, preserved entries, symlink/hard-link behavior, and positive/negative fixtures are verified and recorded.
+- If application-closed state is required but cannot be reliably established, block/skip cleanup. Never terminate an application to satisfy a provider precondition.
+- Provider failures are isolated. A provider cannot expand another provider's scope or fall back to generic recursive deletion.
+- A confirmed provider safety defect requires quarantine and disablement.
+
+### Provider evidence requirement (L-04)
+Each provider must record verified platforms/versions, application version range where relevant, exact validated paths, preserved subpaths, positive and negative fixture results, symlink/hard-link/unexpected-entry behavior, verification date, reviewer/owner, and supporting sources. Unverified providers remain disabled for cleanup.

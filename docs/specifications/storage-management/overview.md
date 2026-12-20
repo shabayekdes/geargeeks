@@ -171,3 +171,14 @@ The architecture is evaluated in [Storage Module Architecture](../../architectur
 | OV-5 | What level of elevation, if any, is required in the first delivery? | Ideally none for user-owned cache cleanup; system-wide caches are not in the seed provider scope. |
 | OV-6 | Which Wails v3 API details and frontend build layout will be used? | Proposal only; must be validated before scaffolding. |
 | OV-7 | What are the product's versioning, packaging, and supported-OS targets? | Needed for acceptance sign-off and release process. |
+
+
+---
+
+## 7. Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../../reviews/owner-decision-log.md).
+
+P0 is Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop on x86_64. ext4 is the official P0 filesystem; XFS, Btrfs, NTFS, and exFAT are scan-only best-effort. External drives are scan-only; NFS/SMB, Ubuntu Server, WSL, ARM64, Windows, and macOS are outside P0 support claims. No automatic mounting or mount-boundary crossing.
+
+P0 remains rootless and offline-first. No elevation, telemetry, usage tracking, or remote crash reporting. The first delivery is a storage-focused application using Go/Wails v3 and React 19/TypeScript/Tailwind CSS 4. Destructive cleanup remains gated by the mandatory safe-mutation, per-entry manifest, protected-path, confirmation-token, durable-audit, and adversarial-test requirements documented in the decision log and cleanup safety policy.

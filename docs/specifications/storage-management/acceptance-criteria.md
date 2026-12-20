@@ -385,3 +385,20 @@ The first delivery may be called complete only when:
 - [Cleanup Safety Policy](../../security/cleanup-safety-policy.md)
 - [Ubuntu Cleanup Reference Scenarios](../../testing/ubuntu-cleanup-reference-scenarios.md)
 - [Storage Module Architecture](../../architecture/storage-module-architecture.md)
+
+
+---
+
+## Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../../reviews/owner-decision-log.md). These are cross-cutting acceptance gates for approved P0 policies; they do not replace individual AC cases.
+
+- **Platform gate:** Official support claims are limited to Ubuntu 24.04/26.04 Desktop x86_64 and the filesystem/volume capabilities in D-03. Cleanup must be disabled for scan-only or unverified combinations.
+- **Persistence gate:** Durable scan history contains only the latest 30 summaries; per-file details are session-only and removed on application close. History DB integrity/recovery behavior must be tested.
+- **Hard-link gate:** Physical allocation is counted once within a Scan Root; overlapping roots do not double-count. Incomplete deduplication must be reported as incomplete, never as an exact total.
+- **Confirmation gate:** Every cleanup requires a five-minute, single-use, CSPRNG token bound to the immutable manifest hash and atomically consumed. Replay/concurrent submission must not execute twice.
+- **Audit gate:** SQLite WAL + synchronous FULL; persist In Progress before mutation; latest 100 operations; orphaned operations become Interrupted. Untrusted/corrupt audit state or failed durable intent blocks cleanup.
+- **Scope gate:** No arbitrary recursive deletion, no general protected-path override, no user-editable provider paths, no external plugins, and no elevation in P0.
+- **Safe mutation gate:** Handle-relative/no-follow identity and mount validation, per-entry revalidation, fail-closed behavior, and adversarial race tests are release blockers for cleanup.
+- **Provider gate:** No provider is enabled for cleanup until its exact scope and verification evidence are recorded and positive/negative fixtures pass.
+- **Concurrency gate:** One active scan and one cleanup at a time per app/user context; OS-level locks; exactly one terminal session outcome; cancellation completion precedes a new scan.

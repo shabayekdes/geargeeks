@@ -323,3 +323,33 @@ Every event **MUST** carry a common envelope with event type, timestamp, correla
 - [ADR-0002](../decisions/ADR-0002-cleanup-safety-model.md)
 - [ADR-0003](../decisions/ADR-0003-cache-provider-registry.md)
 - [ADR-0004](../decisions/ADR-0004-cross-platform-filesystem-abstraction.md)
+
+
+---
+
+## 12. Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../reviews/owner-decision-log.md).
+
+### Approved application/frontend direction
+- Wails v3 + Go backend; React 19 + TypeScript + Tailwind CSS 4 + shadcn/ui.
+- Zustand owns live shared client state; TanStack Query owns server/persisted data; React local state is used for simple local UI state.
+- Recharts for charts. Vitest, React Testing Library, Playwright, and accessibility tests.
+- English P0 with i18n-ready strings; Arabic/RTL later. Target WCAG 2.2 AA, keyboard access, reduced motion, light/dark themes (dark default).
+- The frontend uses Wails bindings/events only. It must not run shell commands or perform filesystem mutations.
+
+### Contract and backend rules
+- Go backend is authoritative for validation and filesystem operations.
+- Use DTOs, typed error codes, UTC timestamps, and versioned JSON Schema contracts as the source of truth where practical; generate TypeScript types and Go structs/validators.
+- No telemetry, usage tracking, or remote crash reporting in P0. Offline-first; no external scan-data transmission.
+
+### Frontend structure
+The approved frontend organization is:
+- frontend/src/app (router, providers, layouts)
+- frontend/src/features (dashboard, storage-analyzer, directory-explorer, duplicates, scan-history, settings)
+- frontend/src/components (ui, shared)
+- frontend/src/stores, services, contracts, hooks, lib, i18n, styles
+- frontend/public, frontend/tests, package metadata
+
+### Deliberately unresolved engineering details
+The exact Go package tree, consumer-owned interface placement, shared platform contract boundaries, persistence port/adapter placement, and typed error taxonomy remain open under D-31/L-02. Do not treat a suggested Go package tree as ratified. Wails v3 version and binding behavior remain subject to the feasibility spike.

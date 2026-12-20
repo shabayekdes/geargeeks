@@ -363,3 +363,33 @@ No platform may be claimed as supported until the analyzer behavior and acceptan
 - [ADR-0001 — Storage Scanning Architecture](../../decisions/ADR-0001-storage-scanning-architecture.md)
 - [ADR-0004 — Cross-Platform Filesystem Abstraction](../../decisions/ADR-0004-cross-platform-filesystem-abstraction.md)
 - [Ubuntu Cleanup Reference Scenarios](../../testing/ubuntu-cleanup-reference-scenarios.md)
+
+
+---
+
+## 9. Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../../reviews/owner-decision-log.md). This addendum supersedes conflicting open-question proposals for D-11, D-28, and approved scan-session rules.
+
+### Scan history and detailed-result lifetime (D-11)
+- Persist the latest 30 scan summaries per user in local SQLite (WAL, transactions, restrictive user-private permissions); remove older summaries automatically and allow manual deletion.
+- Persist summary/statistical data only. Do not persist per-file names, paths, or sizes as durable history.
+- Per-file and directory details exist only for the active scan session and are deleted when the application closes.
+- Summary fields: scan ID, UTC start/end timestamps, duration, status, files/directories scanned, analyzed size, category counts, and errors/warnings. Category IDs are stable and records are schema-versioned/migrated.
+- At startup, integrity-check the history DB. Attempt recovery; if unsuccessful, quarantine the damaged DB and create a new one. Never silently delete the damaged DB.
+- P0 comparison uses summaries/category distribution/counts/status/errors/warnings. P0 export supports JSON, CSV, and HTML summaries only; no paths or filenames. Export is local, user-initiated, warns about privacy, asks for destination, and confirms overwrite. Import is deferred.
+
+### Hard links and size accounting (D-28)
+- Count physical allocation once within a Scan Root while retaining all discovered paths for display.
+- Do not double-count overlapping roots. Keep Logical Size and Allocated Size distinct.
+- Reclaimed-space measurement is independent of logical size.
+- If exact deduplication exceeds resource limits, mark deduplication incomplete and avoid publishing a misleading exact total.
+
+### Session lifecycle and consistency
+- One active scan per user/application instance. Each scan has a unique ID and monotonically increasing event sequence numbers.
+- Backend state is authoritative. The frontend ignores stale/duplicate events and requests a backend snapshot to recover gaps.
+- Cancellation is cooperative; a new scan cannot begin until the prior scan has fully stopped and released resources.
+- Navigation/minimization does not end the scan. Normal application close ends the session and removes ephemeral details; crash/power-loss residue is cleaned at the next startup.
+- Progress is staged (Discovery, Analysis, Hashing, Aggregation); do not report 100% until completion. Resource budgets and worker limits are finalized from benchmarks, not guessed.
+
+Manual scans only; no scheduled/automatic scans. No automatic mounting or mount-boundary crossing. External/network volumes are scan-only or out of scope according to D-03. Duplicate detection is part of the scan, cancellable, streaming, and bounded; it does not create deletion suggestions.

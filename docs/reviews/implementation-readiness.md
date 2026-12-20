@@ -1,29 +1,29 @@
 # GearGeeks — Implementation Readiness Assessment
 
 **Review date:** 2026-12-20  
-**Status:** Independent pre-implementation review. No application code, scaffolding, or dependencies were created; no existing specification or ADR was modified.  
+**Status:** Original independent pre-implementation baseline dated 2026-12-20, updated with product-owner decisions and documentation reconciliation dated 2026-12-21. No application code, scaffolding, or dependencies have been created.  
 **Companion documents:** [Architecture Review](architecture-review.md) · [Decision Register](decision-register.md)
 
 ---
 
 ## 1. Readiness Status
 
-### Verdict: **NOT READY — NO-GO for first-delivery implementation as currently documented**
+### Verdict: **CONDITIONAL GO for feasibility/read-only prototype; NO-GO for destructive cleanup implementation and P0 release**
 
-The documentation is a strong design foundation, but it is not yet an implementation-ready architecture. The blockers are not stylistic: they concern the cleanup safety boundary, the scanner's result/memory model, confirmation and concurrency state, persistence/audit durability, provider safety evidence, and unresolved product/platform scope.
+The product owner has recorded decisions for 12 of the 13 originally Blocking decisions; see [Owner Decision Log](owner-decision-log.md). This resolves product-choice questions for those items, but does not mean the mechanisms are implemented, tested, or formally ratified. Critical safe-mutation/recursive-manifest/protected-root requirements and provider evidence remain release gates.
 
-- **Cleanup implementation:** **NO-GO.** Four Critical findings ([C-01–C-04](architecture-review.md#critical-findings)) must be resolved in the safety policy, specs, and ADRs before writing the mutation executor or enabling any provider. The current design cannot yet guarantee an approved cleanup stays inside its approved scope, and recursive provider cleanup lacks an entry-level identity/preview contract.
-- **Scanner implementation:** **NO-GO for the full specification as written**, because the result-retention/query model conflicts with bounded-memory streaming and hard-link exactness has no bounded strategy. A read-only traversal/volume-discovery prototype is acceptable only as a time-boxed feasibility spike after decisions D-03, D-04, D-11, D-27, D-28, and D-31 are resolved.
-- **UI/Wails scaffolding:** **NO-GO until** D-05 validates Wails v3/bindings and the API lifecycle gaps (D-14, D-30) are specified. The conceptual command/event list is not a stable contract.
-- **Release readiness:** **NO-GO.** No platform is verified, no provider is validated, no benchmark has been measured, no license/governance exists, and no blocking decisions are approved.
+- **Cleanup implementation:** **NO-GO.** The owner decisions and documentation addenda now state the required C-01–C-04 controls, but no safe-mutation implementation, recursive-manifest executor, protected-root resolver, or adversarial test evidence exists. Do not write/enable the destructive executor until those contracts are technically reviewed, implemented, and proven on the claimed platform/filesystem.
+- **Scanner implementation:** **CONDITIONAL GO for a read-only, time-boxed feasibility prototype** using the selected D-03 matrix and D-11/D-28 retention/accounting decisions. Full scanner acceptance still depends on D-31 engineering contracts, resource benchmarks, and adversarial fixtures.
+- **UI/Wails scaffolding:** A disposable feasibility spike is allowed. Production scaffolding remains gated on Wails v3/binding validation (D-05), API/event contract completion, and D-31 package/interface decisions.
+- **Release readiness:** **NO-GO.** No platform/provider capability is verified by implementation evidence, benchmarks are not measured, the Apache-2.0 LICENSE file is still required, governance/CoC remain open, and ADRs are not formally ratified.
 
-The correct next phase is a **short decision-and-specification-amendment phase** (no application code) followed by a narrow single-platform primitive/benchmark spike, then a tightly scoped P0 implementation.
+The next phase is a narrow single-platform feasibility spike and read-only Storage Analyzer prototype, while engineering completes the mandatory safety contracts. This does not authorize destructive cleanup implementation or P0 release.
 
 ---
 
 ## 2. Blocking Decisions
 
-These 13 decisions from the [Decision Register](decision-register.md) must be resolved before the associated implementation work begins. Recommended options are reviewer proposals, not approved decisions.
+The 13 decisions below were originally Blocking. Owner decisions are now recorded for 12; D-31 remains partially unresolved. Technical validation and implementation gates remain in force even where the product choice is decided.
 
 | Decision ID | Decision | Blocks | Why it blocks | Recommended option (summary) |
 |-------------|----------|--------|---------------|------------------------------|
@@ -47,7 +47,7 @@ In addition, the **Critical architecture findings** (C-01 mandatory safe-mutatio
 
 ## 3. Approved Prerequisites
 
-**No design, policy, or ADR is formally approved today.** The repository contains Draft specifications and Proposed ADRs; all four ADRs list “Deciders: Project owner (TBD)”; no license, governance, Code of Conduct, platform matrix, provider subset, or benchmark target is approved.
+**Owner product decisions are recorded in [Owner Decision Log](owner-decision-log.md), but no ADR is formally ratified and no implementation evidence exists.** The Apache-2.0 selection still needs a LICENSE file. Governance/CoC, provider verification, platform primitive tests, benchmarks, and D-31 engineering contracts remain open.
 
 ### Required approvals before implementation
 
@@ -198,3 +198,34 @@ After those conditions, the recommended first coding work is a **time-boxed sing
 **Next task:** Conduct a product-owner decision session (documentation only, no scaffolding) to resolve the Blocking decisions in the [Decision Register](decision-register.md) — prioritizing **D-03 (platform matrix)**, **D-01 (license)**, **D-17/D-18 (no protected-path override + normative platform catalogue)**, **D-22 (P0 provider subset)**, and **D-26 (no elevation in P0)** — and record the approved outcomes in the register; then commission the specification/ADR amendments **A-01–A-10** from the [Architecture Review](architecture-review.md#14-proposed-specification-and-adr-changes-not-applied) (especially mandatory safe-mutation and recursive-cleanup contracts) before any code or scaffolding is started.
 
 The first implementation-related task after that approval is the Phase 1 feasibility spike: validate the mandatory safe-mutation primitive and scanner benchmark harness on the chosen single OS, with the explicit outcome that cleanup is disabled where the primitive cannot be proven.
+
+
+## 10. Post-review owner-decision update — 2026-12-21
+
+The earlier assessment is preserved as the 2026-12-20 independent baseline and is superseded only where this dated update explicitly says so.
+
+### Decision status
+- Owner decisions recorded for D-01, D-03, D-04, D-11, D-12, D-14, D-17, D-18, D-22, D-26, D-28, and D-30.
+- D-31 remains partially unresolved; exact Go package tree, interface ownership, persistence port placement, and error taxonomy are not ratified.
+- The 12 Medium/Low findings are triaged as Deferred, with pre-release gates for M-02, M-05, M-08, and L-04. See [Owner Decision Log](owner-decision-log.md).
+
+### Current permitted next work
+1. Documentation consistency review.
+2. Time-boxed Wails v3 + Go feasibility spike on Ubuntu 24.04/26.04 Desktop x86_64.
+3. Read-only Storage Analyzer prototype and benchmark/fixture harness, with session-only details and bounded hard-link accounting.
+4. Engineering contracts for safe mutation, recursive manifest execution, protected-root resolution, token state, durable audit, and locking.
+
+### Explicitly prohibited until release gates pass
+- No real cleanup executor or provider cleanup enablement.
+- No cleanup on XFS/Btrfs/NTFS/exFAT, external/network volumes, or any unverified platform/filesystem.
+- No elevation/helper/daemon, external provider plugins, generic recursive deletion, or arbitrary path deletion.
+- No claim of production readiness or absolute cleanup safety.
+
+### Exit gates before cleanup implementation can be enabled
+- Mandatory handle-relative/no-follow safe-mutation contract and per-entry manifest are implemented and adversarially tested.
+- P0 protected-root resolver passes negative alias/symlink/mount fixtures.
+- Five-minute manifest-bound token is atomically consumed and replay/concurrency tests pass.
+- SQLite audit intent is durable before mutation; crash/tamper/corruption/low-disk tests pass; untrusted audit blocks cleanup.
+- Every enabled provider has exact-scope evidence and positive/negative fixtures.
+- Benchmarks establish accepted resource budgets; Wails and Go compatibility is demonstrated.
+- ADR-0001 through ADR-0004 are formally ratified after amendments and evidence are reviewed.
