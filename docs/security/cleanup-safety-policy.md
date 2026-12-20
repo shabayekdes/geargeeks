@@ -280,3 +280,33 @@ No policy invariant should be considered "implemented" until its corresponding n
 - [ADR-0003 — Cache Provider Registry](../decisions/ADR-0003-cache-provider-registry.md)
 - [ADR-0004 — Cross-Platform Filesystem Abstraction](../decisions/ADR-0004-cross-platform-filesystem-abstraction.md)
 - [SECURITY.md](../../SECURITY.md)
+
+
+---
+
+## 13. Owner Decision and Mandatory Enforcement Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../reviews/owner-decision-log.md). This addendum supersedes optional wording wherever it would permit cleanup without the mandatory checks below.
+
+### Mandatory safe-mutation contract (C-01)
+For every platform/filesystem combination where cleanup is enabled:
+- Use stable directory/file handles and handle-relative validation/mutation wherever exposed by the OS.
+- A path-only check followed by path-only deletion is not an acceptable safety boundary.
+- Do not follow symlinks/reparse points. Revalidate identity, ancestry, mount identity, protected-path verdict, provider scope, and required preconditions immediately before each mutation.
+- Fail closed when identity or capability cannot be verified. Unsupported combinations are scan-only or unsupported for cleanup.
+- Document residual OS/filesystem race limits and test them. Never claim absolute or impossible-to-bypass safety.
+
+### Recursive cleanup contract (C-02)
+- Cleanup must operate from an immutable per-entry manifest, never generic recursive deletion.
+- Bind provider ID, approved scope, relative entry path, object identity/type, size, and relevant metadata into the manifest; bind its hash to preview and confirmation.
+- Revalidate each entry before mutation. New, changed, unexpected, protected, linked, or unverifiable entries are skipped or cause a safe stop.
+- Provider scope cannot expand during execution. Record per-item outcomes without personal paths.
+
+### Protected-path resolution (C-03/D-18)
+Protection is hierarchical, default-deny, and identity-aware; path strings alone are insufficient. Do not follow symlinks or cross mount boundaries. Unknown/unverifiable targets are protected. Use the approved P0 catalogue in Protected Paths, with Ubuntu-specific canonicalization and negative fixtures before cleanup activation.
+
+### P0 destructive-operation gates
+- No elevation, helper, or privileged daemon in P0.
+- A single-use five-minute confirmation token is bound to the exact immutable manifest and consumed atomically.
+- Durable audit intent must be written before the first mutation. Untrusted/corrupt audit state blocks cleanup.
+- One cleanup at a time with OS-level locking and overlap protection.
