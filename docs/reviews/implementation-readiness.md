@@ -17,7 +17,7 @@ The product owner has recorded decisions for 12 of the 13 originally Blocking de
 - **UI/Wails scaffolding:** A disposable feasibility spike is allowed. Production scaffolding remains gated on Wails v3/binding validation (D-05), API/event contract completion, and D-31 package/interface decisions.
 - **Release readiness:** **NO-GO.** No platform/provider capability is verified by implementation evidence, benchmarks are not measured, the Apache-2.0 LICENSE file is still required, governance/CoC remain open, and ADRs are not formally ratified.
 
-The correct next phase is a **short decision-and-specification-amendment phase** (no application code) followed by a narrow single-platform primitive/benchmark spike, then a tightly scoped P0 implementation.
+The next phase is a narrow single-platform feasibility spike and read-only Storage Analyzer prototype, while engineering completes the mandatory safety contracts. This does not authorize destructive cleanup implementation or P0 release.
 
 ---
 
