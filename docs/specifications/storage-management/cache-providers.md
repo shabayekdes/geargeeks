@@ -245,3 +245,21 @@ Whether untrusted or user-authored providers will ever be supported is not appro
 - [ADR-0003 — Cache Provider Registry](../../decisions/ADR-0003-cache-provider-registry.md)
 - [Ubuntu Cleanup Reference Scenarios](../../testing/ubuntu-cleanup-reference-scenarios.md)
 - [Acceptance Criteria](acceptance-criteria.md)
+
+
+---
+
+## 9. Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../../reviews/owner-decision-log.md). This addendum supersedes conflicting P0 provider-scope proposals.
+
+- P0 provider registry is built-in and compiled-in only. No external plugins, community providers, remote rule updates, or user-defined providers.
+- Scanner capability and cleanup capability are separate. Generic storage scanning is scan-only.
+- Provider paths are fixed, reviewed, and cannot be edited or widened by users. Users may enable/disable a built-in provider.
+- A provider is not enabled for cleanup until exact paths, OS/filesystem and application-version coverage, preserved entries, symlink/hard-link/unexpected-entry behavior, and positive/negative fixture evidence are recorded.
+- If an application-closed precondition cannot be reliably verified, skip/block cleanup. Never kill an application.
+- Provider failures are isolated and cannot trigger generic recursive deletion or scope expansion.
+- A confirmed provider safety issue requires quarantine and disablement.
+
+### Required provider evidence
+For each provider record: provider ID/version; verified OS and filesystem; app version range where relevant; exact validated paths; preserved subpaths; positive/negative fixture results; symlink, hard-link, mount, and unexpected-entry behavior; verification date; reviewer/owner; source references. Unverified providers remain disabled for cleanup.
