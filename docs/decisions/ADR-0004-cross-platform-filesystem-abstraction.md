@@ -1,8 +1,8 @@
 # ADR-0004: Cross-Platform Filesystem Abstraction
 
-- **Status:** Proposed — pending product-owner/engineering approval
+- **Status:** Proposed — owner decisions recorded; platform validation and formal ratification pending
 - **Date:** 2026-12-20
-- **Deciders:** Project owner (TBD)
+- **Deciders:** Project owner (decision log 2026-12-21); engineering ratification pending
 - **Related:** [Storage Analyzer Specification](../specifications/storage-management/storage-analyzer.md) · [Smart Cleanup Specification](../specifications/storage-management/smart-cleanup.md) · [Protected Paths](../specifications/storage-management/protected-paths.md) · [Storage Module Architecture](../architecture/storage-module-architecture.md) · [ADR-0001](ADR-0001-storage-scanning-architecture.md)
 
 ## Context
@@ -146,3 +146,27 @@ Adopt **Option C**: a small set of capability-oriented platform adapters behind 
 - [Acceptance Criteria](../specifications/storage-management/acceptance-criteria.md)
 - [ADR-0001 — Storage Scanning Architecture](ADR-0001-storage-scanning-architecture.md)
 - [ADR-0002 — Cleanup Safety Model](ADR-0002-cleanup-safety-model.md)
+
+
+---
+
+## Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../reviews/owner-decision-log.md). This ADR remains Proposed pending the Linux feasibility spike, platform contract tests, and engineering ratification.
+
+### P0 platform matrix (D-03)
+- Official desktop support: Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop, x86_64.
+- Ubuntu Server and WSL are out of P0. GNOME is officially tested; KDE/XFCE/other desktop environments are best-effort.
+- ext4 is the official P0 filesystem. Scan/analysis is supported; cleanup is restricted to individually approved providers and paths.
+- XFS, Btrfs, NTFS, and exFAT are read-only best-effort for scan/analysis; cleanup is disabled.
+- Internal drives may be scanned; provider-scoped cleanup only. External drives are scan-only.
+- NFS/SMB/network filesystems are out of scope. No automatic mount. No mount-boundary crossing; bind and nested mounts are excluded.
+- A separately selected volume can be a scan root but does not gain cleanup authority. Volume/mount identity is required; path strings alone are insufficient.
+- ARM64, Windows, and macOS are not P0 support claims.
+
+### Go/dependency direction (D-04)
+- Minimum Go 1.26; development/CI Go 1.27; test latest patch releases of both lines.
+- Do not use features newer than the declared minimum. Dependencies are pinned, license/security-reviewed, and checked with govulncheck; prefer the standard library.
+- Go/Wails compatibility and the actual handle-relative primitive set must be proven during the feasibility spike. This is approved direction, not verified compatibility.
+
+A platform/filesystem may expose cleanup only if its adapter implements the mandatory safe-mutation contract in ADR-0002 and passes identity, no-follow, mount-boundary, race-injection, and negative protected-path tests. Otherwise that combination is scan-only or unsupported for cleanup.
