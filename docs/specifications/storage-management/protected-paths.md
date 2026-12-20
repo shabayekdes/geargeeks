@@ -150,3 +150,33 @@ Protection is verified by tests derived from [Acceptance Criteria](acceptance-cr
 - [ADR-0002 — Cleanup Safety Model](../../decisions/ADR-0002-cleanup-safety-model.md)
 - [ADR-0004 — Cross-Platform Filesystem Abstraction](../../decisions/ADR-0004-cross-platform-filesystem-abstraction.md)
 - [Ubuntu Cleanup Reference Scenarios](../../testing/ubuntu-cleanup-reference-scenarios.md)
+
+
+---
+
+## 12. Owner Decision Addendum — 2026-12-21
+
+See [Product Owner Decision Log](../../reviews/owner-decision-log.md). This addendum records the approved P0 minimum catalogue and supersedes conflicting open-question proposals.
+
+### Protection model
+No general protected-path override in P0. Protection is hierarchical, default-deny, and identity-aware. Do not follow symlinks or cross mount boundaries. Use filesystem/device and inode identity where available. Unknown or unverifiable targets are protected. Only trusted built-in providers may use narrowly enumerated reviewed exceptions.
+
+### P0 minimum protected catalogue
+
+**User-critical**
+- ~/Documents, ~/Desktop, ~/Downloads, ~/Pictures, ~/Videos, ~/Music
+- ~/.ssh, ~/.gnupg, ~/.config, ~/.local/share
+
+**System-critical**
+- /etc, /boot, /usr, /bin, /sbin, /lib, /lib64, /root, /var/lib, /var/log
+
+**Runtime-critical**
+- /run, /proc, /sys, /dev, /var/run, /tmp
+
+Additional P0 rules:
+- Do not clean /tmp.
+- Do not clean all of ~/.cache.
+- ~/.local/share/Trash is deferred.
+- ~/.thumbnails, ~/.npm/_cacache, ~/.cache/pip, and ~/.cache/thumbnails are candidates only through individually reviewed/verified providers.
+- No generic directory-cleanup provider.
+- The list applies to the approved Ubuntu P0 matrix. Canonical resolution and negative fixtures are still required before cleanup activation.
