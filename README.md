@@ -5,7 +5,7 @@
 GearGeeks is a cross-platform desktop application for managing, analyzing, monitoring, and maintaining computers. The approved P0 support target is Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop on x86_64; Windows and macOS are future platform targets, not current support claims. It is designed for everyday computer users, software developers, and advanced users and system administrators.
 
 > **Project status: documentation phase (pre-implementation).**
-> This repository currently contains product and engineering documentation only. No Go code, Wails bindings, React components, or runnable application exist yet. Specifications and proposed decisions in this repository are drafts pending approval and are not implementation commitments.
+> This repository currently contains product and engineering documentation only. No Go code, Wails bindings, React components, or runnable application exist yet. Product-owner decisions are recorded in docs/reviews/owner-decision-log.md; specifications and ADRs remain subject to technical validation and formal ratification.
 
 ## Why GearGeeks
 
