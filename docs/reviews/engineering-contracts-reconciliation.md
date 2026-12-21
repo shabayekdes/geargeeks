@@ -78,9 +78,9 @@ These decisions and boundaries are not reopened by this proposal. Where a propos
 | Rootless operation / no elevation (D-03, safety policy) | Normal-user permissions only; errors are reported honestly | Unreadable directories produce classified partial results, not privilege escalation or silent omission |
 | D-04 platform/validation posture | Platform claims require verified evidence; unverified platforms remain unclaimed | Linux is the only measured platform so far; Windows/macOS and Ubuntu 24.04 remain validation gaps |
 | D-26 / D-28 / D-30 product directions | Preserve approved scope, safety, and single-instance direction as recorded | No decision-status change; open implementation details are called out rather than declared approved |
-| D-31 | Remains open/partial until owner review; spike evidence does not equal production approval | This document proposes resolution options; it does not mark D-31 approved |
+| D-31 | Owner questions OQ-01–OQ-12 are recorded; D-31 remains partially resolved pending engineering definition and verification | Owner decisions do not ratify package/interface design or establish implementation; spike evidence does not equal production approval |
 | Cleanup/provider scope (ADR-0002/0003, readiness) | Cleanup and provider work remain blocked/deferred; P0 release remains NO-GO | No cleanup types, provider registry implementation, or destructive capability is introduced |
-| Documentation-only phase | No source, spike, dependency, version, owner-decision, ADR-status, scaffolding, commit, merge, or PR changes in this task | Only this report is created; implementation begins only after authorization |
+| Documentation-only reconciliation | Records owner-approved OQ-01–OQ-12 and updates the decision log/register; no source, spike, dependency, ADR, or implementation changes | Documentation updates only; implementation requires separate authorization |
 
 ---
 
@@ -698,16 +698,17 @@ All items are **Verification Required** before production performance claims:
 | Verification gates | Adopt Section 13/14 test and benchmark gates; no production/P0 claim until measured on claimed matrix | Gate the next phase | **Engineering Recommendation**; execution **Verification Required** |
 | Platform claim | Only measured Ubuntu 26.04.1 supported by spike evidence; Ubuntu 24.04 and other OSes unverified | Owner selects P0 platform matrix/first delivery scope | **Owner Decision Required**; **Verification Required** |
 
-### 15.2 Proposed D-31 disposition
+### 15.2 D-31 disposition
 
-**If the owner accepts the recommendations and records the open items in Section 16**, D-31 can be treated as resolved for the read-only production contract phase, with the implementation/verification conditions below recorded as release gates. Until then, D-31 remains **open/partially unresolved**; the spike's CONDITIONAL GO does not convert it to approved. (**Owner Decision Required**; no status change made here)
+D-31 is **partially resolved — owner decisions recorded; engineering definition and verification pending**. OQ-01–OQ-12 are closed as owner/product-contract questions. This does not automatically approve the proposed package layout, interface ownership/signatures, persistence port, typed error taxonomy, concrete Linux adapter, SQLite driver, or implementation plan.
 
-**Minimum conditions before calling D-31 resolved:**
+**Remaining conditions before D-31 can be considered fully resolved:**
 
-1. Owner decisions on Section 16 items (at minimum platform scope, hard-link cap/partial semantics, hashing/duplicate-detection contradiction, D-11 persisted scope/file-type fields, JSON Schema interpretation, and D-30 single-instance scope). (**Owner Decision Required**)
-2. Engineering acceptance of the package/interface, persistence, error/status/DTO, and mount-identity proposals as the contract baseline. (**Engineering Recommendation**)
-3. Verification of the specified lifecycle, safety, binding, and performance gates on each claimed platform/framework version. (**Verification Required**)
-4. Formal documentation/ADR updates recorded through the project's normal review process; this report does not edit ADRs or the owner decision log. (**Deferred** to authorized documentation change)
+1. Engineering review and acceptance of package/interface boundaries, persistence ownership, error taxonomy, status/phase state machine, DTO mapping, and Linux adapter contracts. (**Engineering Review Required**)
+2. Verification of lifecycle, safety, binding, privacy, dependency, and performance gates on each claimed platform/framework version. (**Verification Required**)
+3. Separate formal ADR/specification reconciliation and ratification through the project's normal review process. (**Deferred**; not authorized by the owner decisions recorded here)
+
+The feasibility spike's CONDITIONAL GO does not convert D-31 to implemented, verified, or P0-approved.
 
 ---
 
