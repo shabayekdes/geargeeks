@@ -1,0 +1,96 @@
+// Deterministic Wails-v3-shaped binding proof fixture.
+// Rendered from internal/contracts DTOs by TestBindingProof; not a Wails CLI artifact.
+
+export const ContractVersion = 1;
+export const EventNameScanProgress = "scan:progress";
+export const EventNameScanTerminal = "scan:terminal";
+
+export interface SizeMeasures {
+    "LogicalBytes": number;
+    "AllocatedBytes": number;
+    "DeduplicatedLogicalBytes": number;
+    "DeduplicatedAllocatedBytes": number;
+}
+
+export interface ErrorClassCount {
+    "Class": string;
+    "Count": number;
+}
+
+export interface ScanErrorSample {
+    "Class": string;
+    "Op": string;
+    "Path": string;
+    "Message": string;
+}
+
+export interface ScanErrorSummary {
+    "Total": number;
+    "ByClass": ErrorClassCount[] | null;
+    "Samples": ScanErrorSample[] | null;
+    "SamplesDropped": number;
+}
+
+export interface ScanSnapshot {
+    "ScanID": string;
+    "Status": string;
+    "Phase": string;
+    "Sequence": number;
+    "Files": number;
+    "Directories": number;
+    "Sizes": SizeMeasures;
+    "DedupState": string;
+    "Errors": ScanErrorSummary;
+}
+
+export interface ScanProgressEvent {
+    "ScanID": string;
+    "Sequence": number;
+    "Status": string;
+    "Phase": string;
+    "Files": number;
+    "Directories": number;
+    "Sizes": SizeMeasures;
+    "DedupState": string;
+    "ErrorCount": number;
+}
+
+export interface ScanTerminalEvent {
+    "Snapshot": ScanSnapshot;
+}
+
+export interface LargestFileItem {
+    "Path": string;
+    "LogicalSizeBytes": number;
+    "AllocatedSizeBytes": number;
+    "ModTime": string;
+    "LinkCount": number;
+    "Linked": boolean;
+}
+
+export interface LargestFilesQuery {
+    "MinSizeBytes": number;
+    "Cursor": string;
+    "Limit": number;
+}
+
+export interface LargestFilesResult {
+    "Files": LargestFileItem[] | null;
+    "NextCursor": string;
+    "MoreAvailable": boolean;
+    "Truncated": boolean;
+}
+
+export interface HistoryRecord {
+    "ScanID": string;
+    "StartedAt": string;
+    "FinishedAt": string;
+    "DurationMilliseconds": number;
+    "Status": string;
+    "FilesScanned": number;
+    "DirectoriesScanned": number;
+    "LogicalSizeBytes": number;
+    "HardlinkAccountedSizeBytes": number;
+    "DedupState": string;
+    "ErrorCounts": ErrorClassCount[] | null;
+}
