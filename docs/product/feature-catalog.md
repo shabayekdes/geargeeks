@@ -1,6 +1,6 @@
 # Feature Catalog
 
-**Status:** Draft product catalog — evolutionary, not a delivery commitment. None of these modules is implemented.
+**Status:** Draft product catalog — evolutionary, not a delivery commitment. Only a narrow read-only Linux `amd64` slice of M03 (Storage Overview and bounded metadata scanning) is implemented; M04 cleanup/mutation and all other modules are not implemented. P0 release remains NO-GO.
 
 GearGeeks organizes its functionality into numbered modules. Module IDs are stable identifiers for planning, specifications, and future issues; they do not imply an implementation order beyond what is explicitly approved.
 

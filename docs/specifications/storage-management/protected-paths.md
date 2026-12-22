@@ -1,6 +1,6 @@
 # Protected Paths
 
-**Status:** Draft specification — pre-implementation. No protection logic is implemented.
+**Status:** Draft specification — protected-path enforcement for cleanup is not implemented; cleanup remains **NO-GO**.
 **Related:** [Smart Cleanup](smart-cleanup.md) · [Cache Providers](cache-providers.md) · [Cleanup Safety Policy](../../security/cleanup-safety-policy.md) · [Storage Analyzer](storage-analyzer.md) · [Acceptance Criteria](acceptance-criteria.md)
 
 ## 1. Purpose

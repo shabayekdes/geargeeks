@@ -4,8 +4,8 @@
 
 GearGeeks is a cross-platform desktop application for managing, analyzing, monitoring, and maintaining computers. The approved P0 support target is Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop on x86_64; Windows and macOS are future platform targets, not current support claims. It is designed for everyday computer users, software developers, and advanced users and system administrators.
 
-> **Project status: documentation phase (pre-implementation).**
-> This repository currently contains product and engineering documentation only. No Go code, Wails bindings, React components, or runnable application exist yet. Product-owner decisions are recorded in docs/reviews/owner-decision-log.md; specifications and ADRs remain subject to technical validation and formal ratification.
+> **Project status: read-only Linux baseline implemented (pre-release; no cleanup; updated 2026-12-22).**
+> The repository now contains Go packages, Wails v3 bindings, React components, and a runnable read-only Linux `amd64` Storage Analyzer baseline (volume discovery and bounded metadata scanning). Cleanup/mutation, persistence, packaging, and release approval are not implemented; P0 release remains **NO-GO**. Automated validation and a live GTK4/WebKitGTK desktop smoke were exercised on Ubuntu 26.04 LTS x86_64; Ubuntu 24.04 LTS live validation remains pending. See the [Owner Decision Log](docs/reviews/owner-decision-log.md) and [Baseline Closure & Platform Validation Report](docs/reports/baseline-closure-platform-validation-report.md); earlier documentation-phase status is retained in dated reports.
 
 ## Why GearGeeks
 
@@ -52,7 +52,7 @@ The product catalog is evolutionary. The current modules are documented in the [
 | M09 | Docker Manager | M19 | System Information |
 | M10 | Security & Permissions Center | M20 | Desktop Integration |
 
-None of these modules is implemented yet. M03 and M04 together form the first delivery scope.
+Only a narrow read-only Linux `amd64` slice of M03 (Storage Overview and bounded metadata scanning) is implemented. M04 destructive cleanup and the remaining analyzer, query, persistence, and UI surfaces are not implemented; cleanup remains **NO-GO**. M03 and M04 together form the first delivery scope.
 
 ## Planned Technology Stack
 
@@ -80,7 +80,7 @@ All decisions marked **Proposed** have not been ratified. Open questions that ne
 
 ## Contributing
 
-Contributions are welcome. Because the project is at the documentation stage, the most useful contributions are rigorous review, clarifications, platform research, and well-scoped proposals. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Contributions are welcome. The active implementation baseline is the read-only Linux `amd64` storage analyzer; cleanup/mutation, persistence, new dependencies, and unverified platforms remain out of scope until separately approved. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ## Security
 

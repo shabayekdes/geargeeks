@@ -1,0 +1,97 @@
+name: CI
+
+# Headless validation only. Real Ubuntu 24.04/26.04 GNOME + GTK4/WebKitGTK
+# desktop smoke remains a documented manual validation gate.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-validation:
+    name: Linux Go and frontend validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install GTK4 and WebKitGTK development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Check Go formatting
+        run: |
+          gofmt -l main.go internal > /tmp/gofmt.out
+          if [ -s /tmp/gofmt.out ]; then
+            cat /tmp/gofmt.out
+            exit 1
+          fi
+
+      - name: Verify Go modules
+        run: go mod verify
+
+      - name: Vet Go packages
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test -count=1 -timeout=10m ./...
+
+      - name: Run Go race tests
+        run: go test -race -count=1 -timeout=10m ./...
+
+      - name: Verify import boundaries and dependency policy
+        run: go test -count=1 -v ./internal/app -run 'Test(ProductionImportBoundaries|NoSQLOrUnapprovedDependenciesInGoMod|ActualGoDependencyGraphHasNoExternalOrForbiddenPackages)$'
+
+      - name: Install Wails v3 CLI
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Regenerate canonical Wails bindings
+        run: wails3 generate bindings -f '-tags production -trimpath -buildvcs=false -ldflags="-w -s"' -clean=true -ts -i
+
+      - name: Verify generated bindings are current
+        run: |
+          if [ -n "$(git status --porcelain -- frontend/bindings)" ]; then
+            git status --short -- frontend/bindings
+            git diff -- frontend/bindings
+            echo "::error::Generated Wails bindings are out of date."
+            exit 1
+          fi
+
+      - name: Build Wails desktop application
+        run: wails3 build

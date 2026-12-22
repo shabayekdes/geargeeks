@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScanProgress, ScanTerminal } from "../bindings/events";
 import * as ScanService from "../bindings/github.com/shabayekdes/geargeeks/internal/app/scanservice";
@@ -1151,6 +1152,69 @@ describe("Phase 3C Volume Discovery & Storage Overview integration", () => {
     await act(async () => {
       resolveLate(makeVolumeOverview({ Volumes: [initialRoot] }));
     });
+  });
+
+  it("ignores an earlier overlapping volume response that resolves after the latest request", async () => {
+    let resolveFirst!: (overview: VolumeOverview) => void;
+    let resolveSecond!: (overview: VolumeOverview) => void;
+    const firstPending = new Promise<VolumeOverview>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPending = new Promise<VolumeOverview>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    const staleRoot = makeVolumeInfo({
+      ID: "vol-stale",
+      DisplayName: "Stale Root",
+      Capacity: {
+        Available: true,
+        TotalBytes: 50 * 1024 ** 3,
+        UsedBytes: 10 * 1024 ** 3,
+        AvailableBytes: 35 * 1024 ** 3,
+        ReservedBytes: 5 * 1024 ** 3,
+      },
+    });
+    const latestRoot = makeVolumeInfo({
+      ID: "vol-latest",
+      DisplayName: "Latest Root",
+      Capacity: {
+        Available: true,
+        TotalBytes: 200 * 1024 ** 3,
+        UsedBytes: 80 * 1024 ** 3,
+        AvailableBytes: 110 * 1024 ** 3,
+        ReservedBytes: 10 * 1024 ** 3,
+      },
+    });
+
+    callByIDMock.mockResolvedValue(makeSnapshot());
+    listVolumesMock.mockReturnValueOnce(firstPending).mockReturnValueOnce(secondPending);
+
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>
+    );
+
+    await waitFor(() => {
+      expect(listVolumesMock).toHaveBeenCalledTimes(2);
+    });
+
+    await act(async () => {
+      resolveSecond(makeVolumeOverview({ Volumes: [latestRoot] }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("volume-card-vol-latest")).toBeTruthy();
+    });
+
+    await act(async () => {
+      resolveFirst(makeVolumeOverview({ Volumes: [staleRoot] }));
+    });
+
+    expect(screen.queryByTestId("volume-card-vol-stale")).toBeNull();
+    expect(screen.getByTestId("volume-card-vol-latest").textContent).toContain("200 GiB total");
+    expect(screen.queryByTestId("volumes-loading")).toBeNull();
+    expect(screen.getByTestId("volumes-grid")).toBeTruthy();
   });
 
   it("enforces AC-SA-02 reverse independence, rapid double-scan guard, focus/aria-pressed, zero-block/unknown UI, and coordinated Escape", async () => {

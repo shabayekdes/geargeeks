@@ -1,6 +1,6 @@
 # Project Identity
 
-**Status:** Draft product documentation — pre-implementation. Product-owner decisions are recorded in [Owner Decision Log](../reviews/owner-decision-log.md); no application code exists yet.
+**Status:** Draft product documentation — updated 2026-12-22 for the implemented read-only Linux `amd64` baseline. Product-owner decisions are recorded in [Owner Decision Log](../reviews/owner-decision-log.md); cleanup/mutation and P0 release remain NO-GO, and Ubuntu 24.04 live validation remains pending. The earlier pre-implementation framing is preserved in dated review reports and the [Baseline Closure & Platform Validation Report](../reports/baseline-closure-platform-validation-report.md).
 
 ## At a Glance
 
@@ -15,9 +15,9 @@
 | Desktop framework | Wails v3 |
 | Frontend | React, TypeScript, Tailwind CSS |
 | Target users | Everyday computer users, software developers, advanced users and system administrators |
-| Current phase | Product and engineering documentation; no implementation |
-| First development scope | Storage Analyzer + Smart Cleanup (modules M03 and M04) |
-| License | Not yet selected |
+| Current phase | Read-only Linux `amd64` Storage Analyzer baseline implemented and validated on Ubuntu 26.04; P0 release NO-GO |
+| First development scope | Storage Analyzer + Smart Cleanup (modules M03 and M04); only narrow read-only M03 slice implemented |
+| License | Apache-2.0 selected (D-01); canonical LICENSE file still required |
 
 ## Purpose
 
@@ -156,25 +156,24 @@ Additional product boundaries (for example, whether GearGeeks will ever include 
 
 ## Current Phase
 
-The repository is in a documentation-first phase. The goals of this phase are:
+The repository began in a documentation-first phase with five goals: establish product identity and the feature catalog, specify Storage Analyzer + Smart Cleanup, evaluate proposed architecture decisions, capture cleanup reference scenarios, and surface open questions instead of inventing answers.
 
-1. Establish the product identity, principles, and feature catalog.
-2. Specify the first delivery scope — Storage Analyzer + Smart Cleanup — in enough detail to implement and test safely.
-3. Record proposed architectural decisions and evaluate them before adoption.
-4. Capture real-world cleanup experience as reference scenarios for testing.
-5. Identify open questions for the product owner rather than inventing answers.
+As of 2026-12-22, the baseline has moved into a narrow **read-only Linux `amd64` implementation phase**:
 
-No application code, Wails scaffolding, React components, scanner, or cleanup implementation exists.
+- **Implemented:** rootless volume discovery for verified ext4 volumes, bounded metadata-only directory scanning with cooperative cancellation and hard-link accounting, a minimal Wails v3/React Storage Overview and scan UI, generated bindings, automated Go/Vitest tests, and a minimal headless CI workflow.
+- **Validation:** automated suites and a live GNOME GTK4/WebKitGTK desktop smoke were exercised on Ubuntu 26.04 LTS x86_64. Ubuntu 24.04 LTS live validation, hosted CI execution, performance acceptance, and formal ADR ratification remain pending. See the [Baseline Closure & Platform Validation Report](../reports/baseline-closure-platform-validation-report.md).
+- **Not implemented:** destructive cleanup/mutation, cache providers, SQLite/history persistence, protected-path enforcement for cleanup, OS single-instance lock, largest-files/query RPC surfaces, packaging/signing, and Windows/macOS adapters.
+- **Release status:** **NO-GO** for P0 release and cleanup; the owner decision log and implementation readiness gates remain authoritative.
 
 ## Open Questions
 
-The following questions require product-owner approval. Each affects documentation or future implementation and is tracked in more detail in the linked documents.
+The questions below are preserved from the original documentation phase. Many now have recorded owner decisions in the [Owner Decision Log](../reviews/owner-decision-log.md) (including D-01, D-03, D-04, and D-11); the table remains as historical framing of unresolved product questions.
 
 | # | Question | Implication |
 |---|----------|-------------|
-| PI-1 | Which license will the project use? | Until selected, the repository is not licensed for reuse; contributions cannot be formally licensed. |
+| PI-1 | Which license will the project use? | Apache-2.0 selected (D-01); canonical `LICENSE`, attribution, and dependency-license review still pending before a complete license grant. |
 | PI-2 | What governance, maintainer roles, and Code of Conduct will apply? | Affects contribution process, enforcement, and decision-making authority. |
-| PI-3 | What are the minimum supported OS versions and architectures? | Drives platform adapter work, test matrices, and what "supported" means in acceptance criteria. |
+| PI-3 | What are the minimum supported OS versions and architectures? | D-03 selects Ubuntu 24.04/26.04 LTS Desktop x86_64 with GNOME/ext4; Ubuntu 24.04 live validation remains pending and drives adapter/test claims. |
 | PI-4 | Will the application collect telemetry or crash reports? | Must be decided before any networking, privacy notice, or diagnostics design; local-first operation is assumed but not formally decided. |
 | PI-5 | Which languages and locales are required at launch? | Affects UI architecture, event/error messages, and documentation. |
 | PI-6 | What release, versioning, and signing/notarization strategy will be used? | Affects packaging and trust; not part of the current phase. |
@@ -194,7 +193,7 @@ The following questions require product-owner approval. Each affects documentati
 See [Owner Decision Log](../reviews/owner-decision-log.md) for the authoritative record.
 
 - License selected: Apache License 2.0. The repository still requires the canonical LICENSE file before the license grant is complete.
-- P0 platform: Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop, x86_64. GNOME officially tested; other desktop environments best-effort.
+- P0 platform: Ubuntu 24.04 LTS Desktop and Ubuntu 26.04 LTS Desktop, x86_64. GNOME is the officially targeted desktop environment (test status is tracked in the validation reports; Ubuntu 24.04 LTS live validation remains pending); other desktop environments best-effort.
 - P0 filesystem: ext4 official; XFS/Btrfs/NTFS/exFAT scan-only best-effort. External drives scan-only; network filesystems, Ubuntu Server, WSL, ARM64, Windows, and macOS outside P0.
 - Technology direction: Go 1.26 minimum, Go 1.27 development/CI (compatibility validation pending), Wails v3, React 19, TypeScript, Tailwind CSS 4.
 - P0 is rootless and offline-first; no elevation, telemetry, usage tracking, or remote crash reporting.

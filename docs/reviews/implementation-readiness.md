@@ -1,7 +1,7 @@
 # GearGeeks — Implementation Readiness Assessment
 
 **Review date:** 2026-12-20  
-**Status:** Original independent pre-implementation baseline dated 2026-12-20, updated with product-owner decisions and documentation reconciliation dated 2026-12-21. No application code, scaffolding, or dependencies have been created.  
+**Status:** Original independent pre-implementation baseline dated 2026-12-20, updated with product-owner decisions and documentation reconciliation dated 2026-12-21. That analysis is preserved as historical readiness context; as of 2026-12-22 a narrow read-only Linux `amd64` baseline exists and was validated on Ubuntu 26.04 LTS, while cleanup and P0 release remain **NO-GO** (see §11).
 **Companion documents:** [Architecture Review](architecture-review.md) · [Decision Register](decision-register.md)
 
 ---
@@ -229,3 +229,23 @@ The earlier assessment is preserved as the 2026-12-20 independent baseline and i
 - Every enabled provider has exact-scope evidence and positive/negative fixtures.
 - Benchmarks establish accepted resource budgets; Wails and Go compatibility is demonstrated.
 - ADR-0001 through ADR-0004 are formally ratified after amendments and evidence are reviewed.
+
+---
+
+## 11. Baseline Closure & Platform Validation Update — 2026-12-22
+
+This dated update records implementation and validation evidence without changing the release verdict or formally ratifying any ADR.
+
+### Verified implementation baseline
+
+- The implemented baseline is read-only Linux `amd64` Storage Overview/volume discovery plus bounded metadata-only scan execution and a minimal Wails v3/React UI. Cleanup/mutation, cache providers, SQLite/history persistence, retained query surfaces (including largest-files RPC), OS single-instance locking, and packaging/signing remain unimplemented.
+- Baseline findings `AUD-LOW-1`, `AUD-LOW-2`, and `AUD-LOW-3` are closed with focused tests: sanitized fail-closed probe wording, direct automount-trigger rejection, and out-of-order overlapping volume request coverage.
+- Full local validation on Ubuntu 26.04.1 LTS x86_64 (Go `1.26.8`, Node `v22.24.0`, npm `10.9.9`, Wails `v3.1.0`, GTK4 `4.22.4`, WebKitGTK `2.52.6`) passed formatting, `go vet`, `go test`, `go test -race`, import/dependency policy checks, `go mod verify`, frontend tests/build, binding reproducibility, and a Wails desktop build.
+- Live GNOME GTK4/WebKitGTK smoke on Ubuntu 26.04 was observed via AT-SPI accessibility-tree automation and logs: window/document presence, volume cards, refresh, scan start/progress/cancel, a completed read-only `/` scan with bounded partial diagnostics, and clean shutdown. It was not a human visual review or screenshot comparison. Details and command logs are recorded in the [Baseline Closure & Platform Validation Report](../reports/baseline-closure-platform-validation-report.md).
+
+### Remaining gates (release status unchanged: NO-GO)
+
+- Ubuntu 24.04 LTS Desktop x86_64 live validation and real desktop smoke are still pending; the minimal CI workflow on `ubuntu-24.04` is headless and has not yet executed on a hosted PR.
+- Canonical Apache-2.0 `LICENSE`, attribution/NOTICE policy, and dependency-license compatibility review remain pending separate owner authorization; governance/Code of Conduct and telemetry/localization/signing policy remain open.
+- ADR-0001 through ADR-0004 remain proposed, D-31 package/contract details remain partially unresolved, and cleanup safety contracts, protected-root resolver, confirmation/audit durability, provider evidence, and resource benchmarks are still release gates.
+- Deferred scope remains deferred: largest-files/query RPC, insights/drill-down, SQLite/history, cleanup/mutation, privilege/elevation, content hashing/inspection, treemap/packaging/release, Windows/macOS support, and new dependencies.

@@ -1,6 +1,6 @@
 # Storage Management — Acceptance Criteria
 
-**Status:** Draft acceptance criteria — pre-implementation. No tests exist yet.
+**Status:** Draft acceptance criteria. Automated tests exist for the implemented read-only Linux `amd64` baseline; full P0 acceptance evidence is not complete.
 **Related:** [Overview](overview.md) · [Storage Analyzer](storage-analyzer.md) · [Smart Cleanup](smart-cleanup.md) · [Cache Providers](cache-providers.md) · [Protected Paths](protected-paths.md) · [Cleanup Safety Policy](../../security/cleanup-safety-policy.md)
 
 ## 1. How to Read These Criteria

@@ -2,11 +2,11 @@
 
 GearGeeks is a system-management suite that will analyze filesystems and, in carefully scoped cases, delete cache data. Security and data-loss bugs are treated as serious defects.
 
-> **Project status:** documentation phase. No application code or releases exist yet. This policy describes how security reports are handled and what the project considers security-relevant; it does not imply that the features below are implemented.
+> **Project status (updated 2026-12-22):** read-only Linux `amd64` baseline implemented; pre-release. No cleanup, mutation, persistence, privilege escalation, or release packaging exists yet. This policy describes how security reports are handled and what the project considers security-relevant; it does not imply that unimplemented features are available. See the [Baseline Closure & Platform Validation Report](docs/reports/baseline-closure-platform-validation-report.md).
 
 ## Supported Versions
 
-No versions have been released. Until a release process is established, the current documentation and design drafts are the only supported material.
+No versions have been released. The current read-only Linux baseline and documentation drafts are pre-release material and are not a supported release.
 
 ## Reporting a Vulnerability
 
@@ -31,7 +31,7 @@ Do **not** include real secrets, credentials, personal file contents, or other p
 
 ## What Counts as a Security Issue
 
-Once code exists, the following categories will be treated as security-relevant:
+The following categories are treated as security-relevant for the implemented read-only baseline and, when separately approved, future cleanup and other features:
 
 - Unintended deletion or modification of user data.
 - Deleting, modifying, or bypassing **protected paths**.
@@ -78,3 +78,4 @@ Design-stage reports are also welcome: a flaw in the safety model, an ambiguous 
 - [Protected Paths](docs/specifications/storage-management/protected-paths.md)
 - [Smart Cleanup Specification](docs/specifications/storage-management/smart-cleanup.md)
 - [Acceptance Criteria](docs/specifications/storage-management/acceptance-criteria.md)
+- [Baseline Closure & Platform Validation Report](docs/reports/baseline-closure-platform-validation-report.md)
