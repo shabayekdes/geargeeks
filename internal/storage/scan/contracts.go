@@ -131,3 +131,9 @@ type AggregateSink interface {
 	AddEntries([]fsmeta.Entry) error
 	Aggregate() scanmodel.Aggregate
 }
+
+// IssueSink is an optional consumer-owned seam implemented by analyzers that
+// record directory/entry traversal issues alongside entries during scan.Run.
+type IssueSink interface {
+	AddIssue(fsmeta.DirIssue) error
+}

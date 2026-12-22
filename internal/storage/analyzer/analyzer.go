@@ -56,10 +56,16 @@ func (m Metric) Resolve() (Metric, error) {
 }
 
 // Config contains caller-provided bounds. No production numeric limits are
-// assumed by this package.
+// assumed by this package. Setting MaxIndexedDirectories to 0 disables
+// directory indexing for callers that only need scan-wide aggregates and
+// largest-file candidates.
 type Config struct {
-	HardlinkCapacity int
-	TopFileCapacity  int
+	RootPath                      string
+	HardlinkCapacity              int
+	TopFileCapacity               int
+	MaxIndexedDirectories         int
+	MaxDirectChildrenPerDir       int
+	MaxTotalRetainedDirectEntries int
 }
 
 // MaxQueryLimit is the explicit maximum page size accepted by LargestFiles.
@@ -122,6 +128,15 @@ type identityKey struct {
 	fileID   uint64
 }
 
+type trackedIdentity struct {
+	ownerPath     string
+	ownerDirID    uint32
+	ownerIsDirect bool
+	hasDirOwner   bool
+	logical       uint64
+	allocated     uint64
+}
+
 type candidateSet struct {
 	metric          Metric
 	heap            candidateHeap
@@ -137,22 +152,36 @@ type Analyzer struct {
 	sealed                    bool
 	hardlinkCapacity          int
 	topFileCapacity           int
-	identities                map[identityKey]struct{}
+	identities                map[identityKey]trackedIdentity
 	aggregate                 scanmodel.Aggregate
 	logicalCandidates         candidateSet
 	allocatedCandidates       candidateSet
 	allocatedUnavailableFiles uint64
+	dirIndex                  *dirIndex
 }
 
 // New creates an analyzer with caller-provided capacities.
 func New(cfg Config) (*Analyzer, error) {
-	if cfg.HardlinkCapacity < 0 || cfg.TopFileCapacity < 0 {
+	if cfg.HardlinkCapacity < 0 ||
+		cfg.TopFileCapacity < 0 ||
+		cfg.MaxIndexedDirectories < 0 ||
+		cfg.MaxDirectChildrenPerDir < 0 ||
+		cfg.MaxTotalRetainedDirectEntries < 0 {
 		return nil, ErrInvalidCapacity
+	}
+	var idx *dirIndex
+	if cfg.MaxIndexedDirectories > 0 {
+		idx = newDirIndex(
+			cfg.RootPath,
+			cfg.MaxIndexedDirectories,
+			cfg.MaxDirectChildrenPerDir,
+			cfg.MaxTotalRetainedDirectEntries,
+		)
 	}
 	return &Analyzer{
 		hardlinkCapacity: cfg.HardlinkCapacity,
 		topFileCapacity:  cfg.TopFileCapacity,
-		identities:       make(map[identityKey]struct{}),
+		identities:       make(map[identityKey]trackedIdentity),
 		logicalCandidates: candidateSet{
 			metric: MetricLogical,
 			heap:   candidateHeap{metric: MetricLogical},
@@ -164,6 +193,7 @@ func New(cfg Config) (*Analyzer, error) {
 		aggregate: scanmodel.Aggregate{
 			DedupState: scanmodel.DedupExact,
 		},
+		dirIndex: idx,
 	}, nil
 }
 
@@ -190,12 +220,51 @@ func (a *Analyzer) AddEntry(entry fsmeta.Entry) error {
 
 // Seal marks the analyzer immutable after scan completion and releases the
 // temporary hardlink identity index so retained completed scans only keep the
-// bounded candidate heaps and aggregate totals in memory. It is idempotent.
+// bounded candidate heaps, optional directory index, and aggregate totals in
+// memory. It is idempotent.
 func (a *Analyzer) Seal() {
 	a.mu.Lock()
 	a.sealed = true
 	a.identities = nil
 	a.mu.Unlock()
+}
+
+// ReleaseDirectoryIndex drops the in-memory directory index while preserving
+// lightweight aggregate totals and bounded LargestFiles candidates. It is
+// idempotent and safe for concurrent readers.
+func (a *Analyzer) ReleaseDirectoryIndex() {
+	a.mu.Lock()
+	a.dirIndex = nil
+	a.mu.Unlock()
+}
+
+// AddIssue records a recoverable traversal issue (open_dir, read_dir, or
+// stat_entry) into the directory index so unreadable directories report
+// unknown size and ancestor directories reflect lower-bound completeness.
+func (a *Analyzer) AddIssue(issue fsmeta.DirIssue) error {
+	if !validIssueKind(issue.Kind) || !validIssueOp(issue.Op) {
+		return ErrInvalidIssue
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sealed {
+		return ErrSealed
+	}
+	if a.dirIndex != nil {
+		a.dirIndex.addIssue(issue)
+	}
+	return nil
+}
+
+// QueryDirectory returns a deterministic bounded page of direct children and
+// subtree metadata for q.Path from the retained in-memory directory index.
+func (a *Analyzer) QueryDirectory(q DirectoryQuery, scanStatus scanmodel.Status) (DirectoryResult, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.dirIndex == nil {
+		return DirectoryResult{}, ErrDirectoryIndexUnavailable
+	}
+	return a.dirIndex.query(q, a.aggregate.DedupState, scanStatus)
 }
 
 func (a *Analyzer) addEntryLocked(entry fsmeta.Entry) error {
@@ -212,8 +281,14 @@ func (a *Analyzer) addEntryLocked(entry fsmeta.Entry) error {
 			return err
 		}
 		a.aggregate.Directories = dirs
+		if a.dirIndex != nil {
+			a.dirIndex.addDirectory(entry)
+		}
 		return nil
 	case fsmeta.EntryKindSymlink, fsmeta.EntryKindOther:
+		if a.dirIndex != nil {
+			a.dirIndex.addNonRegular(entry)
+		}
 		return nil
 	case fsmeta.EntryKindRegular:
 		// Continue below.
@@ -253,8 +328,11 @@ func (a *Analyzer) addEntryLocked(entry fsmeta.Entry) error {
 
 	dedupState := a.aggregate.DedupState
 	countInDedup := true
+	isMultiLink := false
 	var insertKey identityKey
 	insertIdentity := false
+	transferWinner := false
+	var prevTracked trackedIdentity
 
 	switch entry.Identity.Availability {
 	case fsmeta.IdentityUnavailable:
@@ -265,12 +343,23 @@ func (a *Analyzer) addEntryLocked(entry fsmeta.Entry) error {
 		if entry.Identity.Links == 0 {
 			dedupState = worseDedup(dedupState, scanmodel.DedupUnavailable)
 		} else if entry.Identity.Links > 1 {
+			isMultiLink = true
 			key := identityKey{
 				volumeID: entry.Identity.VolumeID,
 				fileID:   entry.Identity.FileID,
 			}
-			if _, seen := a.identities[key]; seen {
-				countInDedup = false
+			if existing, seen := a.identities[key]; seen {
+				// When directory indexing is enabled, enforce deterministic
+				// lexicographic-path attribution across directories (OD-4B-2)
+				// so results are invariant across worker concurrency levels.
+				if a.dirIndex != nil && entry.Path != "" && existing.ownerPath != "" && entry.Path < existing.ownerPath {
+					transferWinner = true
+					prevTracked = existing
+					insertKey = key
+					countInDedup = true
+				} else {
+					countInDedup = false
+				}
 			} else if len(a.identities) >= a.hardlinkCapacity {
 				dedupState = worseDedup(dedupState, scanmodel.DedupCapped)
 			} else {
@@ -284,7 +373,21 @@ func (a *Analyzer) addEntryLocked(entry fsmeta.Entry) error {
 
 	dedupLogical := a.aggregate.Sizes.DeduplicatedLogicalBytes
 	dedupAllocated := a.aggregate.Sizes.DeduplicatedAllocatedBytes
-	if countInDedup {
+	if transferWinner {
+		// Replace the previous owner's deduplicated contribution with the
+		// lexicographically smaller path's sizes (no-op when sizes match,
+		// checked against overflow if a live file grew concurrently).
+		baseLogical := safeSubUint64(dedupLogical, prevTracked.logical)
+		dedupLogical, err = addBytes(baseLogical, entry.Size)
+		if err != nil {
+			return err
+		}
+		baseAllocated := safeSubUint64(dedupAllocated, prevTracked.allocated)
+		dedupAllocated, err = addBytes(baseAllocated, entry.AllocatedSize)
+		if err != nil {
+			return err
+		}
+	} else if countInDedup {
 		dedupLogical, err = addBytes(dedupLogical, entry.Size)
 		if err != nil {
 			return err
@@ -303,11 +406,65 @@ func (a *Analyzer) addEntryLocked(entry fsmeta.Entry) error {
 	a.aggregate.Sizes.DeduplicatedAllocatedBytes = dedupAllocated
 	a.aggregate.DedupState = dedupState
 	a.allocatedUnavailableFiles = unavailableFiles
-	if insertIdentity {
-		a.identities[insertKey] = struct{}{}
+
+	var (
+		ownerDirID    uint32
+		ownerIsDirect bool
+		hasDirOwner   bool
+	)
+	if a.dirIndex != nil {
+		ownerDirID, ownerIsDirect, hasDirOwner = a.dirIndex.addRegular(entry, countInDedup, isMultiLink)
+		if transferWinner && prevTracked.hasDirOwner {
+			oldBase := prevTracked.ownerPath
+			if slash := strings.LastIndexByte(oldBase, '/'); slash >= 0 {
+				oldBase = oldBase[slash+1:]
+			}
+			a.dirIndex.revokeHardlinkCredit(
+				prevTracked.ownerDirID,
+				prevTracked.ownerIsDirect,
+				oldBase,
+				prevTracked.logical,
+				prevTracked.allocated,
+			)
+		}
+	}
+
+	if transferWinner {
+		a.markCandidateNotCountedLocked(prevTracked.ownerPath)
+		a.identities[insertKey] = trackedIdentity{
+			ownerPath:     entry.Path,
+			ownerDirID:    ownerDirID,
+			ownerIsDirect: ownerIsDirect,
+			hasDirOwner:   hasDirOwner,
+			logical:       uint64(entry.Size),
+			allocated:     uint64(entry.AllocatedSize),
+		}
+	} else if insertIdentity {
+		a.identities[insertKey] = trackedIdentity{
+			ownerPath:     entry.Path,
+			ownerDirID:    ownerDirID,
+			ownerIsDirect: ownerIsDirect,
+			hasDirOwner:   hasDirOwner,
+			logical:       uint64(entry.Size),
+			allocated:     uint64(entry.AllocatedSize),
+		}
 	}
 	a.addCandidate(fileFromEntry(entry, countInDedup))
 	return nil
+}
+
+func (a *Analyzer) markCandidateNotCountedLocked(targetPath string) {
+	if targetPath == "" {
+		return
+	}
+	for _, set := range []*candidateSet{&a.logicalCandidates, &a.allocatedCandidates} {
+		for i := range set.heap.files {
+			if set.heap.files[i].Path == targetPath && set.heap.files[i].CountedInTotals {
+				set.heap.files[i].CountedInTotals = false
+				heap.Fix(&set.heap, i)
+			}
+		}
+	}
 }
 
 // Aggregate returns the current authoritative aggregate without duplicating

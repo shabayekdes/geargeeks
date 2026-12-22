@@ -483,6 +483,7 @@ func runWithLimits[R Handle, W Handle](ctx context.Context, cfg RunConfig[R, W],
 	defer closeAnchor()
 
 	var emitMu sync.Mutex
+	issueSink, _ := cfg.Aggregator.(IssueSink)
 	deliverEntries := func(batch []fsmeta.Entry) error {
 		if len(batch) == 0 {
 			return nil
@@ -503,6 +504,14 @@ func runWithLimits[R Handle, W Handle](ctx context.Context, cfg RunConfig[R, W],
 			}
 		}
 		return nil
+	}
+	deliverIssue := func(issue fsmeta.DirIssue) error {
+		if issueSink == nil {
+			return nil
+		}
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		return issueSink.AddIssue(issue)
 	}
 
 	if cfg.Aggregator != nil || cfg.OnEntries != nil {
@@ -672,6 +681,10 @@ func runWithLimits[R Handle, W Handle](ctx context.Context, cfg RunConfig[R, W],
 			Budget:    transientBudget,
 			OnIssue: func(issue fsmeta.DirIssue) error {
 				if err := c.RecordError(mapDirIssue(issue)); err != nil {
+					recordFatal(err)
+					return err
+				}
+				if err := deliverIssue(issue); err != nil {
 					recordFatal(err)
 					return err
 				}

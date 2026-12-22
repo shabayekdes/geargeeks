@@ -90,6 +90,91 @@ export interface LargestFilesResult {
     "AllocatedSizeUnavailableFiles": number;
 }
 
+export interface DirectoryQuery {
+    "Path": string;
+    "Metric": string;
+    "Cursor": string;
+    "Limit": number;
+}
+
+export interface DirectoryBreadcrumb {
+    "Name": string;
+    "Path": string;
+}
+
+export interface DirectorySummary {
+    "Path": string;
+    "Name": string;
+    "ParentPath": string;
+    "Depth": number;
+    "Sizes": SizeMeasures;
+    "SubtreeFiles": number;
+    "SubtreeDirectories": number;
+    "DirectFiles": number;
+    "DirectDirectories": number;
+    "SubtreeSymlinks": number;
+    "SubtreeOtherEntries": number;
+    "AccessState": string;
+    "SizeKnown": boolean;
+    "Completeness": string;
+    "AllocatedSizeState": string;
+    "AllocatedUnavailableFiles": number;
+    "DirectErrorCount": number;
+    "SubtreeErrorCount": number;
+    "InaccessibleDirectoryCount": number;
+    "EntryErrorClass": string;
+    "EntryErrorOp": string;
+    "SharedHardlinkRefs": number;
+    "DuplicateHardlinkRefs": number;
+    "IndexTruncated": boolean;
+    "OmittedSubdirectories": number;
+    "DirectChildrenTruncated": boolean;
+    "OmittedDirectEntries": number;
+    "OmittedDirectLogicalBytes": number;
+    "OmittedDirectAllocatedBytes": number;
+    "OmittedDirectDedupLogicalBytes": number;
+    "OmittedDirectDedupAllocatedBytes": number;
+    "OmittedDirectAllocUnavailable": number;
+    "OmittedDirectErrors": number;
+}
+
+export interface DirectoryChildItem {
+    "Name": string;
+    "Path": string;
+    "Kind": string;
+    "Navigable": boolean;
+    "Sizes": SizeMeasures;
+    "SizeKnown": boolean;
+    "AllocatedSizeState": string;
+    "AllocatedUnavailableFiles": number;
+    "ModTime": string;
+    "LinkCount": number;
+    "Linked": boolean;
+    "CountedInTotals": boolean;
+    "SubtreeFiles": number;
+    "SubtreeDirectories": number;
+    "Completeness": string;
+    "ErrorCount": number;
+    "ErrorClass": string;
+    "ErrorOp": string;
+}
+
+export interface DirectoryResult {
+    "ScanID": string;
+    "RootPath": string;
+    "Status": string;
+    "Partial": boolean;
+    "DedupState": string;
+    "Metric": string;
+    "Directory": DirectorySummary;
+    "Ancestors": DirectoryBreadcrumb[] | null;
+    "Children": DirectoryChildItem[] | null;
+    "TotalRetainedChildren": number;
+    "NextCursor": string;
+    "MoreAvailable": boolean;
+    "DirectoryIndexTruncated": boolean;
+}
+
 export interface HistoryRecord {
     "ScanID": string;
     "StartedAt": string;

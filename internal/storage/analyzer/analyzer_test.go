@@ -530,16 +530,16 @@ func TestFourSizeMeasuresForUnavailableAndUnsupportedIdentities(t *testing.T) {
 
 type analyzerStateSnapshot struct {
 	aggregate                 scanmodel.Aggregate
-	identities                map[identityKey]struct{}
+	identities                map[identityKey]trackedIdentity
 	logicalCandidates         candidateSet
 	allocatedCandidates       candidateSet
 	allocatedUnavailableFiles uint64
 }
 
 func captureAnalyzerState(a *Analyzer) analyzerStateSnapshot {
-	identities := make(map[identityKey]struct{}, len(a.identities))
-	for key := range a.identities {
-		identities[key] = struct{}{}
+	identities := make(map[identityKey]trackedIdentity, len(a.identities))
+	for key, val := range a.identities {
+		identities[key] = val
 	}
 	logicalCandidates := a.logicalCandidates
 	logicalCandidates.heap.files = append([]File(nil), a.logicalCandidates.heap.files...)
