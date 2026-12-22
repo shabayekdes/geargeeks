@@ -94,3 +94,45 @@ export interface HistoryRecord {
     "DedupState": string;
     "ErrorCounts": ErrorClassCount[] | null;
 }
+
+export interface VolumeCapacity {
+    "Available": boolean;
+    "TotalBytes": number;
+    "UsedBytes": number;
+    "AvailableBytes": number;
+    "ReservedBytes": number;
+}
+
+export interface VolumeInodes {
+    "Available": boolean;
+    "Total": number;
+    "Used": number;
+    "Free": number;
+}
+
+export interface VolumeInfo {
+    "ID": string;
+    "DisplayName": string;
+    "DeviceName": string;
+    "MountPoint": string;
+    "FilesystemType": string;
+    "SupportStatus": string;
+    "SupportReason": string;
+    "AccessMode": string;
+    "Removable": string;
+    "IsAlias": boolean;
+    "PrimaryMountPoint": string;
+    "Accessible": boolean;
+    "UnavailableReason": string;
+    "Capacity": VolumeCapacity;
+    "Inodes": VolumeInodes;
+}
+
+export interface VolumeOverview {
+    "CollectedAt": string;
+    "Volumes": VolumeInfo[] | null;
+    "HiddenPseudoCount": number;
+    "HiddenSystemCount": number;
+    "HiddenNetworkCount": number;
+    "Truncated": boolean;
+}

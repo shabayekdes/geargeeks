@@ -8,5 +8,9 @@ export type {
     ScanProgressEvent,
     ScanSnapshot,
     ScanTerminalEvent,
-    SizeMeasures
+    SizeMeasures,
+    VolumeCapacity,
+    VolumeInfo,
+    VolumeInodes,
+    VolumeOverview
 } from "./models.js";

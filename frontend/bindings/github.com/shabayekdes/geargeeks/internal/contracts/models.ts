@@ -78,3 +78,63 @@ export interface SizeMeasures {
     "DeduplicatedLogicalBytes": number;
     "DeduplicatedAllocatedBytes": number;
 }
+
+/**
+ * VolumeCapacity reports filesystem-level capacity statistics from statfs,
+ * strictly separate from directory scan traversal totals. When Available is
+ * false, byte fields must not be displayed as zero capacity.
+ */
+export interface VolumeCapacity {
+    "Available": boolean;
+    "TotalBytes": number;
+    "UsedBytes": number;
+    "AvailableBytes": number;
+    "ReservedBytes": number;
+}
+
+/**
+ * VolumeInfo describes one discovered local storage volume for the Storage
+ * Overview. MountPoint is local-only display context and must never be
+ * persisted in scan history.
+ */
+export interface VolumeInfo {
+    "ID": string;
+    "DisplayName": string;
+    "DeviceName": string;
+    "MountPoint": string;
+    "FilesystemType": string;
+    "SupportStatus": string;
+    "SupportReason": string;
+    "AccessMode": string;
+    "Removable": string;
+    "IsAlias": boolean;
+    "PrimaryMountPoint": string;
+    "Accessible": boolean;
+    "UnavailableReason": string;
+    "Capacity": VolumeCapacity;
+    "Inodes": VolumeInodes;
+}
+
+/**
+ * VolumeInodes reports filesystem-level inode counts when exposed by the
+ * filesystem. When Available is false, inode counts are unavailable.
+ */
+export interface VolumeInodes {
+    "Available": boolean;
+    "Total": number;
+    "Used": number;
+    "Free": number;
+}
+
+/**
+ * VolumeOverview is the point-in-time read-only storage overview response.
+ * Slices emitted by mapping are always non-nil.
+ */
+export interface VolumeOverview {
+    "CollectedAt": string;
+    "Volumes": VolumeInfo[] | null;
+    "HiddenPseudoCount": number;
+    "HiddenSystemCount": number;
+    "HiddenNetworkCount": number;
+    "Truncated": boolean;
+}
