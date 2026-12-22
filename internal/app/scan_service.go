@@ -25,6 +25,16 @@ const (
 	defaultTopFileCapacity     = 100
 	defaultProgressInterval    = 50 * time.Millisecond
 
+	// Approved OD-4B-1 bounded in-memory directory index limits.
+	defaultMaxIndexedDirectories         = 100_000
+	defaultMaxDirectChildrenPerDir       = 200
+	defaultMaxTotalRetainedDirectEntries = 150_000
+
+	// defaultRetainedDirectoryIndexes bounds heavy in-memory directory index
+	// retention independently of defaultRetainedSnapshots (OD-4B-3: active scan
+	// plus the latest 1 completed scan).
+	defaultRetainedDirectoryIndexes = 1
+
 	// defaultRetainedSnapshots bounds the ephemeral in-memory completed
 	// snapshot cache (FIFO eviction). Completed snapshots are never persisted
 	// to disk or SQLite; once evicted, lookups return scan.ErrScanNotFound.
@@ -87,11 +97,12 @@ type scanExecutionOutcome struct {
 }
 
 type scanRuntime struct {
-	manager          *scan.Manager
-	runFn            runScanFunc
-	progressInterval time.Duration
-	retainedLimit    int
-	nowFn            func() time.Time
+	manager               *scan.Manager
+	runFn                 runScanFunc
+	progressInterval      time.Duration
+	retainedLimit         int
+	retainedDirIndexLimit int
+	nowFn                 func() time.Time
 
 	emitMu  sync.RWMutex
 	emitter EventEmitter
@@ -103,6 +114,7 @@ type scanRuntime struct {
 	activeCancel   context.CancelFunc
 	activeDone     chan struct{}
 	completedOrder []string
+	dirIndexOrder  []string
 	completed      map[string]contracts.ScanSnapshot
 	outcomes       map[string]scanExecutionOutcome
 	analyzers      map[string]*analyzer.Analyzer
@@ -118,13 +130,14 @@ func NewScanAppWithSource[R scan.Handle, W scan.Handle](source scan.MetadataSour
 		panic("app: nil metadata source")
 	}
 	rt := &scanRuntime{
-		manager:          scan.NewManager(),
-		progressInterval: defaultProgressInterval,
-		retainedLimit:    defaultRetainedSnapshots,
-		nowFn:            time.Now,
-		completed:        make(map[string]contracts.ScanSnapshot, defaultRetainedSnapshots),
-		outcomes:         make(map[string]scanExecutionOutcome, defaultRetainedSnapshots),
-		analyzers:        make(map[string]*analyzer.Analyzer, defaultRetainedSnapshots+1),
+		manager:               scan.NewManager(),
+		progressInterval:      defaultProgressInterval,
+		retainedLimit:         defaultRetainedSnapshots,
+		retainedDirIndexLimit: defaultRetainedDirectoryIndexes,
+		nowFn:                 time.Now,
+		completed:             make(map[string]contracts.ScanSnapshot, defaultRetainedSnapshots),
+		outcomes:              make(map[string]scanExecutionOutcome, defaultRetainedSnapshots),
+		analyzers:             make(map[string]*analyzer.Analyzer, defaultRetainedSnapshots+1),
 		runFn: func(
 			ctx context.Context,
 			coord *scan.Coordinator,
@@ -174,11 +187,15 @@ func (s *ScanService) StartScan(rootPath string) (contracts.ScanSnapshot, error)
 	rt.mu.Unlock()
 
 	agg, err := analyzer.New(analyzer.Config{
-		HardlinkCapacity: defaultHardlinkCapacity,
-		TopFileCapacity:  defaultTopFileCapacity,
+		RootPath:                      rootPath,
+		HardlinkCapacity:              defaultHardlinkCapacity,
+		TopFileCapacity:               defaultTopFileCapacity,
+		MaxIndexedDirectories:         defaultMaxIndexedDirectories,
+		MaxDirectChildrenPerDir:       defaultMaxDirectChildrenPerDir,
+		MaxTotalRetainedDirectEntries: defaultMaxTotalRetainedDirectEntries,
 	})
 	if err != nil {
-		rt.abortStart(scanID, done, cancelRun)
+		rt.abortStart(scanID, nil, done, cancelRun)
 		return contracts.ScanSnapshot{}, err
 	}
 
@@ -191,7 +208,7 @@ func (s *ScanService) StartScan(rootPath string) (contracts.ScanSnapshot, error)
 		EventSink:           sink,
 	})
 	if err != nil {
-		rt.abortStart(scanID, done, cancelRun)
+		rt.abortStart(scanID, agg, done, cancelRun)
 		return contracts.ScanSnapshot{}, err
 	}
 
@@ -204,7 +221,7 @@ func (s *ScanService) StartScan(rootPath string) (contracts.ScanSnapshot, error)
 	initialSnap, err := MapScanSnapshot(coord.Snapshot())
 	if err != nil {
 		_, _ = coord.Fail()
-		rt.abortStart(scanID, done, cancelRun)
+		rt.abortStart(scanID, agg, done, cancelRun)
 		return contracts.ScanSnapshot{}, err
 	}
 
@@ -307,19 +324,41 @@ func (l *ScanLifecycle) Shutdown(ctx context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
-	if done == nil {
-		return nil
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+
+	// Release all retained directory indexes on application shutdown so no
+	// ephemeral directory trees or path details linger in memory (OD-4B-3).
+	rt.releaseAllDirectoryIndexes()
+	return nil
+}
+
+func (rt *scanRuntime) releaseAllDirectoryIndexes() {
+	rt.mu.Lock()
+	toRelease := make([]*analyzer.Analyzer, 0, len(rt.analyzers))
+	for _, agg := range rt.analyzers {
+		if agg != nil {
+			toRelease = append(toRelease, agg)
+		}
+	}
+	rt.dirIndexOrder = nil
+	rt.mu.Unlock()
+	for _, agg := range toRelease {
+		agg.ReleaseDirectoryIndex()
 	}
 }
 
-func (rt *scanRuntime) abortStart(scanID string, done chan struct{}, cancel context.CancelFunc) {
+func (rt *scanRuntime) abortStart(scanID string, agg *analyzer.Analyzer, done chan struct{}, cancel context.CancelFunc) {
 	cancel()
+	if agg != nil {
+		agg.Seal()
+		agg.ReleaseDirectoryIndex()
+	}
 	rt.mu.Lock()
 	if rt.activeDone == done {
 		rt.activeScanID = ""
@@ -339,9 +378,18 @@ func (rt *scanRuntime) executeScan(
 	agg *analyzer.Analyzer,
 	rootPath string,
 ) {
+	scanID := coord.Snapshot().ScanID
+	recorded := false
 	defer func() {
 		cancelRun()
+		if !recorded {
+			agg.Seal()
+			agg.ReleaseDirectoryIndex()
+		}
 		rt.mu.Lock()
+		if !recorded && scanID != "" {
+			delete(rt.analyzers, scanID)
+		}
 		if rt.activeDone == done {
 			rt.activeScanID = ""
 			rt.activeCancel = nil
@@ -393,9 +441,17 @@ func (rt *scanRuntime) executeScan(
 
 	// Once scan.Run has stopped all workers and the Coordinator has committed a
 	// terminal state, seal the analyzer to release the temporary hardlink
-	// identity map while keeping the bounded candidate heaps queryable.
+	// identity map while keeping the bounded candidate heaps queryable. If the
+	// scan failed before opening/indexing even the root directory, release the
+	// unused directory index so it never reports a fabricated 0 B root or evicts
+	// a prior completed scan's valid directory index.
+	retainDirIndex := true
 	if authSnap.Status.Terminal() {
 		agg.Seal()
+		if authSnap.Status == scanmodel.StatusFailed && authSnap.Aggregate.Directories == 0 && authSnap.Errors.Total == 0 {
+			agg.ReleaseDirectoryIndex()
+			retainDirIndex = false
+		}
 	}
 
 	// Retry terminal event delivery once if the initial commit encountered a
@@ -413,41 +469,67 @@ func (rt *scanRuntime) executeScan(
 		Result:            res,
 	}
 
+	var toReleaseDirIndexes []*analyzer.Analyzer
 	rt.mu.Lock()
 	resCopy := res
 	rt.lastResult = &resCopy
 	outcomeCopy := outcome
 	rt.lastOutcome = &outcomeCopy
 	if authSnap.Status.Terminal() {
-		rt.recordCompletedLocked(dto, mapErr == nil, outcomeCopy)
+		toReleaseDirIndexes = rt.recordCompletedLocked(dto, mapErr == nil, outcomeCopy, retainDirIndex)
+		recorded = true
 	}
 	rt.mu.Unlock()
+
+	for _, evictedAgg := range toReleaseDirIndexes {
+		evictedAgg.ReleaseDirectoryIndex()
+	}
 }
 
-func (rt *scanRuntime) recordCompletedLocked(dto contracts.ScanSnapshot, hasDTO bool, outcome scanExecutionOutcome) {
+func (rt *scanRuntime) recordCompletedLocked(dto contracts.ScanSnapshot, hasDTO bool, outcome scanExecutionOutcome, retainDirIndex bool) []*analyzer.Analyzer {
 	scanID := outcome.ScanID
 	if scanID == "" {
-		return
+		return nil
 	}
 	limit := rt.retainedLimit
 	if limit <= 0 {
 		limit = defaultRetainedSnapshots
 	}
+	dirLimit := rt.retainedDirIndexLimit
+	if dirLimit <= 0 {
+		dirLimit = defaultRetainedDirectoryIndexes
+	}
 	if _, exists := rt.outcomes[scanID]; !exists {
 		rt.completedOrder = append(rt.completedOrder, scanID)
+		if retainDirIndex {
+			rt.dirIndexOrder = append(rt.dirIndexOrder, scanID)
+		}
 	}
 	if hasDTO {
 		rt.completed[scanID] = cloneContractSnapshot(dto)
 	}
 	rt.outcomes[scanID] = outcome
 
+	var releaseDirIndexes []*analyzer.Analyzer
+	for len(rt.dirIndexOrder) > dirLimit {
+		evictedDirID := rt.dirIndexOrder[0]
+		rt.dirIndexOrder = rt.dirIndexOrder[1:]
+		if agg, ok := rt.analyzers[evictedDirID]; ok && agg != nil {
+			releaseDirIndexes = append(releaseDirIndexes, agg)
+		}
+	}
+
 	for len(rt.completedOrder) > limit {
 		evicted := rt.completedOrder[0]
 		rt.completedOrder = rt.completedOrder[1:]
+		if agg, ok := rt.analyzers[evicted]; ok && agg != nil {
+			releaseDirIndexes = append(releaseDirIndexes, agg)
+		}
 		delete(rt.completed, evicted)
 		delete(rt.outcomes, evicted)
 		delete(rt.analyzers, evicted)
 	}
+	return releaseDirIndexes
 }
 
 func (rt *scanRuntime) emitEvent(name string, payload any) bool {

@@ -120,6 +120,104 @@ type LargestFilesResult struct {
 	AllocatedSizeUnavailableFiles uint64
 }
 
+// DirectoryQuery selects a bounded deterministic page of direct children for
+// Path within an active or retained scan session. Empty Path selects the scan
+// root directory. Metric is "logical" or "allocated"; empty resolves to
+// "logical" per D-29.
+type DirectoryQuery struct {
+	Path   string
+	Metric string
+	Cursor string
+	Limit  int
+}
+
+// DirectoryBreadcrumb identifies one ancestor directory from scan root to the
+// selected directory. Path is local-only display context and must never be
+// persisted.
+type DirectoryBreadcrumb struct {
+	Name string
+	Path string
+}
+
+// DirectorySummary reports aggregate counts, sizes, completeness, error state,
+// and explicit capping/omission reconciliation for one indexed directory.
+type DirectorySummary struct {
+	Path                             string
+	Name                             string
+	ParentPath                       string
+	Depth                            uint64
+	Sizes                            SizeMeasures
+	SubtreeFiles                     uint64
+	SubtreeDirectories               uint64
+	DirectFiles                      uint64
+	DirectDirectories                uint64
+	SubtreeSymlinks                  uint64
+	SubtreeOtherEntries              uint64
+	AccessState                      string
+	SizeKnown                        bool
+	Completeness                     string
+	AllocatedSizeState               string
+	AllocatedUnavailableFiles        uint64
+	DirectErrorCount                 uint64
+	SubtreeErrorCount                uint64
+	InaccessibleDirectoryCount       uint64
+	EntryErrorClass                  string
+	EntryErrorOp                     string
+	SharedHardlinkRefs               uint64
+	DuplicateHardlinkRefs            uint64
+	IndexTruncated                   bool
+	OmittedSubdirectories            uint64
+	DirectChildrenTruncated          bool
+	OmittedDirectEntries             uint64
+	OmittedDirectLogicalBytes        uint64
+	OmittedDirectAllocatedBytes      uint64
+	OmittedDirectDedupLogicalBytes   uint64
+	OmittedDirectDedupAllocatedBytes uint64
+	OmittedDirectAllocUnavailable    uint64
+	OmittedDirectErrors              uint64
+}
+
+// DirectoryChildItem represents one direct child entry of a queried directory.
+// Path is local-only display context and must never be persisted.
+type DirectoryChildItem struct {
+	Name                      string
+	Path                      string
+	Kind                      string
+	Navigable                 bool
+	Sizes                     SizeMeasures
+	SizeKnown                 bool
+	AllocatedSizeState        string
+	AllocatedUnavailableFiles uint64
+	ModTime                   string
+	LinkCount                 uint64
+	Linked                    bool
+	CountedInTotals           bool
+	SubtreeFiles              uint64
+	SubtreeDirectories        uint64
+	Completeness              string
+	ErrorCount                uint64
+	ErrorClass                string
+	ErrorOp                   string
+}
+
+// DirectoryResult reports the selected directory's summary, breadcrumbs, and a
+// bounded deterministic page of direct children.
+type DirectoryResult struct {
+	ScanID                  string
+	RootPath                string
+	Status                  string
+	Partial                 bool
+	DedupState              string
+	Metric                  string
+	Directory               DirectorySummary
+	Ancestors               []DirectoryBreadcrumb
+	Children                []DirectoryChildItem
+	TotalRetainedChildren   uint64
+	NextCursor              string
+	MoreAvailable           bool
+	DirectoryIndexTruncated bool
+}
+
 // HistoryRecord is the separate redacted history DTO matching the exact
 // OQ-04/D-11 allowlist. It has no path, filename, directory-name, large-file,
 // extension, sample, raw-error, category-count, warning-count, or schema-field

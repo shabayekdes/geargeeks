@@ -1,11 +1,13 @@
 import { useLayoutEffect } from "react";
 import { AppHeader } from "./components/AppHeader";
+import { DirectoryInsightsSection } from "./components/DirectoryInsightsSection";
 import { ErrorDiagnosticsPanel } from "./components/ErrorDiagnosticsPanel";
 import { LargestFilesSection } from "./components/LargestFilesSection";
 import { ScanControlBar } from "./components/ScanControlBar";
 import { ScanMetricsGrid } from "./components/ScanMetricsGrid";
 import { ScanStatusBanner } from "./components/ScanStatusBanner";
 import { VolumeOverviewSection } from "./components/VolumeOverviewSection";
+import { useDirectoryInsights } from "./directoryInsights/useDirectoryInsights";
 import { useLargestFiles } from "./largestFiles/useLargestFiles";
 import { useScanSession } from "./scan/useScanSession";
 import { useVolumes } from "./volumes/useVolumes";
@@ -13,20 +15,23 @@ import { useVolumes } from "./volumes/useVolumes";
 export default function App() {
   const session = useScanSession();
   const volumes = useVolumes();
+  const directoryInsights = useDirectoryInsights(session.snapshot.ScanID, session.snapshot.Status);
   const largestFiles = useLargestFiles(session.snapshot.ScanID, session.snapshot.Status);
 
   const hasVolumeError = Boolean(volumes.error);
   const hasScanError = Boolean(session.actionError);
+  const hasDirectoryError = Boolean(directoryInsights.error);
   const hasLargestFilesError = Boolean(largestFiles.error);
   const dismissVolumeError = volumes.dismissError;
   const dismissScanError = session.dismissError;
+  const dismissDirectoryError = directoryInsights.dismissError;
   const dismissLargestFilesError = largestFiles.dismissError;
 
   // Coordinate window-level Escape dismissal so pressing Escape dismisses one
   // alert at a time (focused alert first, otherwise top-down deterministic order)
   // rather than clearing multiple alerts simultaneously.
   useLayoutEffect(() => {
-    if (!hasVolumeError && !hasScanError && !hasLargestFilesError) {
+    if (!hasVolumeError && !hasScanError && !hasDirectoryError && !hasLargestFilesError) {
       return;
     }
     function handleWindowKeyDown(event: KeyboardEvent) {
@@ -40,6 +45,14 @@ export default function App() {
       }
       if (hasScanError && activeEl instanceof Element && activeEl.closest(".action-alert")) {
         dismissScanError();
+        return;
+      }
+      if (
+        hasDirectoryError &&
+        activeEl instanceof Element &&
+        activeEl.closest(".directory-insights-alert")
+      ) {
+        dismissDirectoryError();
         return;
       }
       if (
@@ -58,6 +71,10 @@ export default function App() {
         dismissScanError();
         return;
       }
+      if (hasDirectoryError) {
+        dismissDirectoryError();
+        return;
+      }
       if (hasLargestFilesError) {
         dismissLargestFilesError();
       }
@@ -69,9 +86,11 @@ export default function App() {
   }, [
     hasVolumeError,
     hasScanError,
+    hasDirectoryError,
     hasLargestFilesError,
     dismissVolumeError,
     dismissScanError,
+    dismissDirectoryError,
     dismissLargestFilesError,
   ]);
 
@@ -134,6 +153,26 @@ export default function App() {
         />
 
         <ScanMetricsGrid snapshot={session.snapshot} />
+
+        <DirectoryInsightsSection
+          scanID={session.snapshot.ScanID}
+          scanStatus={session.snapshot.Status}
+          metric={directoryInsights.metric}
+          result={directoryInsights.result}
+          ancestors={directoryInsights.ancestors}
+          children={directoryInsights.children}
+          loading={directoryInsights.loading}
+          loadingMore={directoryInsights.loadingMore}
+          hasLoaded={directoryInsights.hasLoaded}
+          canLoadMore={directoryInsights.canLoadMore}
+          error={directoryInsights.error}
+          onMetricChange={directoryInsights.setMetric}
+          onNavigateTo={directoryInsights.navigateTo}
+          onNavigateUp={directoryInsights.navigateUp}
+          onReload={() => void directoryInsights.loadFirstPage()}
+          onLoadMore={() => void directoryInsights.loadMore()}
+          onDismissError={directoryInsights.dismissError}
+        />
 
         <LargestFilesSection
           scanID={session.snapshot.ScanID}
