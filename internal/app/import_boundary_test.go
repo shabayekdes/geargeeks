@@ -32,13 +32,40 @@ var allowedInternalImports = map[string]map[string]bool{
 	"internal/app": {
 		"internal/contracts":         true,
 		"internal/history":           true,
+		"internal/platform/linuxfs":  true,
 		"internal/storage/analyzer":  true,
+		"internal/storage/fsmeta":    true,
 		"internal/storage/scan":      true,
 		"internal/storage/scanmodel": true,
 	},
 	"internal/platform/linuxfs": {
 		"internal/storage/fsmeta": true,
 	},
+}
+
+// allowedMainImports restricts the root Wails desktop entrypoint (package main)
+// strictly to composition wiring and the Wails v3 application package.
+var allowedMainImports = map[string]bool{
+	"context": true,
+	"embed":   true,
+	"log":     true,
+	"time":    true,
+	"github.com/wailsapp/wails/v3/pkg/application": true,
+	modulePath + "/internal/app":                   true,
+	modulePath + "/internal/contracts":             true,
+}
+
+// approvedGoModules is the exact Phase 3A module allowlist (Wails v3.1.0 + its
+// required transitive dependencies only). Any unapproved dependency fails tests.
+var approvedGoModules = map[string]bool{
+	modulePath:                     true,
+	"github.com/wailsapp/wails/v3": true,
+	"github.com/coder/websocket":   true,
+	"github.com/ebitengine/purego": true,
+	"github.com/go-ole/go-ole":     true,
+	"github.com/godbus/dbus/v5":    true,
+	"golang.org/x/sys":             true,
+	"golang.org/x/term":            true,
 }
 
 // platformSyscallPackages lists the only packages allowed to import stdlib
@@ -60,7 +87,6 @@ var forbiddenExact = map[string]bool{
 var forbiddenPrefixes = []string{
 	"github.com/wailsapp/",
 	"golang.org/x/sys/",
-	"github.com/shabayekdes/geargeeks/internal/platform/",
 	"github.com/shabayekdes/geargeeks/internal/persistence/",
 }
 
@@ -119,6 +145,9 @@ func TestProductionImportBoundaries(t *testing.T) {
 					t.Errorf("%s imports forbidden package %q", path, importPath)
 				}
 			}
+			if strings.HasPrefix(importPath, modulePath+"/internal/platform/") && relDir != "internal/app" {
+				t.Errorf("%s imports platform package %q outside composition root", path, importPath)
+			}
 			lower := strings.ToLower(importPath)
 			if strings.Contains(lower, "sqlite") {
 				t.Errorf("%s imports forbidden SQLite package %q", path, importPath)
@@ -144,16 +173,30 @@ func TestProductionImportBoundaries(t *testing.T) {
 		}
 	}
 
-	// Guard against accidental checked-in generated UI/platform artifacts.
+	// Verify root main.go imports only the approved desktop composition surface.
+	mainPath := filepath.Join(root, "main.go")
+	parsedMain, err := parser.ParseFile(token.NewFileSet(), mainPath, nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatalf("parse main.go: %v", err)
+	}
+	for _, spec := range parsedMain.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			t.Errorf("main.go: invalid import literal %s: %v", spec.Path.Value, err)
+			continue
+		}
+		if !allowedMainImports[importPath] {
+			t.Errorf("main.go imports unapproved package %q", importPath)
+		}
+	}
+
+	// Guard against accidental checked-in persistence or cleanup packages.
 	if _, err := os.Stat(filepath.Join(root, "internal", "persistence")); err == nil {
-		t.Error("internal/persistence must not exist in Phase 1")
+		t.Error("internal/persistence must not exist in Phase 3A")
 	}
 }
 
-func TestNoWailsOrSQLImportsInModule(t *testing.T) {
-	// This test intentionally uses the static parse above as the authority; it
-	// exists as a focused assertion that the module has no direct dependency on
-	// Wails or a SQLite driver in go.mod.
+func TestNoSQLOrUnapprovedDependenciesInGoMod(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +206,9 @@ func TestNoWailsOrSQLImportsInModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := strings.ToLower(string(data))
-	for _, forbidden := range []string{"wails", "sqlite", "modernc.org/sql", "mattn"} {
+	for _, forbidden := range []string{"sqlite", "modernc.org/sql", "mattn"} {
 		if strings.Contains(content, forbidden) {
-			t.Fatalf("go.mod contains forbidden dependency hint %q:\n%s", forbidden, data)
+			t.Fatalf("go.mod contains forbidden SQLite dependency hint %q:\n%s", forbidden, data)
 		}
 	}
 }
@@ -186,18 +229,53 @@ func TestActualGoDependencyGraphHasNoExternalOrForbiddenPackages(t *testing.T) {
 		return string(out)
 	}
 
-	moduleList := strings.Fields(runGo("list", "-m", "-f", "{{.Path}}", "all"))
-	for _, module := range moduleList {
-		if module != modulePath {
-			t.Errorf("unexpected module dependency in actual module graph: %q", module)
+	// Direct and indirect module requirements in go.mod must stay strictly inside
+	// the owner-approved Phase 3A module allowlist.
+	goModBytes, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(goModBytes), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "module ") || strings.HasPrefix(trimmed, "go ") || trimmed == "require (" || trimmed == ")" {
+			continue
+		}
+		trimmed = strings.TrimPrefix(trimmed, "require ")
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			continue
+		}
+		if !approvedGoModules[fields[0]] {
+			t.Errorf("unapproved module requirement in go.mod: %q", fields[0])
 		}
 	}
 
-	nonStandardDeps := strings.Fields(runGo(
-		"list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./...",
+	// Compiled dependency graph of the entire binary (including package main)
+	// must link ONLY approved modules and ZERO SQLite packages.
+	compiledModules := strings.Fields(runGo(
+		"list", "-deps", "-f", "{{if and (not .Standard) .Module}}{{.Module.Path}}{{end}}", "./...",
+	))
+	seenMods := map[string]bool{}
+	for _, mod := range compiledModules {
+		if seenMods[mod] {
+			continue
+		}
+		seenMods[mod] = true
+		if !approvedGoModules[mod] {
+			t.Errorf("unapproved compiled module dependency in actual build graph: %q", mod)
+		}
+		if strings.Contains(strings.ToLower(mod), "sqlite") {
+			t.Errorf("compiled build graph links forbidden SQLite module: %q", mod)
+		}
+	}
+
+	// All packages under ./internal/... must have ZERO external non-standard dependencies
+	// (Wails v3 runtime is confined strictly to root package main).
+	internalDeps := strings.Fields(runGo(
+		"list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./internal/...",
 	))
 	seenDeps := map[string]bool{}
-	for _, dep := range nonStandardDeps {
+	for _, dep := range internalDeps {
 		if seenDeps[dep] {
 			continue
 		}
@@ -205,11 +283,12 @@ func TestActualGoDependencyGraphHasNoExternalOrForbiddenPackages(t *testing.T) {
 		if dep == modulePath || strings.HasPrefix(dep, modulePath+"/internal/") {
 			continue
 		}
-		t.Errorf("non-standard dependency outside internal packages: %q", dep)
+		t.Errorf("internal/... has forbidden non-standard external dependency: %q", dep)
 	}
 
+	// Verify direct import edges for every internal package.
 	listing := strings.TrimSpace(runGo(
-		"list", "-f", "{{.ImportPath}}|{{join .Imports \" \"}}", "./...",
+		"list", "-f", "{{.ImportPath}}|{{join .Imports \" \"}}", "./internal/...",
 	))
 	for _, line := range strings.Split(listing, "\n") {
 		if line == "" {
@@ -218,7 +297,7 @@ func TestActualGoDependencyGraphHasNoExternalOrForbiddenPackages(t *testing.T) {
 		parts := strings.SplitN(line, "|", 2)
 		pkgPath := parts[0]
 		if !strings.HasPrefix(pkgPath, modulePath+"/internal/") {
-			t.Errorf("unexpected package in actual package graph: %q", pkgPath)
+			t.Errorf("unexpected package in internal package graph: %q", pkgPath)
 			continue
 		}
 		relPkg := strings.TrimPrefix(pkgPath, modulePath+"/")
@@ -238,6 +317,9 @@ func TestActualGoDependencyGraphHasNoExternalOrForbiddenPackages(t *testing.T) {
 				if strings.HasPrefix(imp, prefix) {
 					t.Errorf("%s actually imports forbidden package %q", relPkg, imp)
 				}
+			}
+			if strings.HasPrefix(imp, modulePath+"/internal/platform/") && relPkg != "internal/app" {
+				t.Errorf("%s actually imports platform package %q outside composition root", relPkg, imp)
 			}
 			if strings.Contains(strings.ToLower(imp), "sqlite") {
 				t.Errorf("%s actually imports SQLite package %q", relPkg, imp)
