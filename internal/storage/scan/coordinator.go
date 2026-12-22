@@ -95,7 +95,7 @@ func (c *Coordinator) Start() (scanmodel.Snapshot, error) {
 	if c.snapshot.Status != scanmodel.StatusIdle {
 		return cloneSnapshot(c.snapshot), ErrInvalidTransition
 	}
-	nextSeq, err := nextSequence(c.snapshot.Sequence)
+	nextSeq, err := nextProgressSequence(c.snapshot.Sequence)
 	if err != nil {
 		return cloneSnapshot(c.snapshot), err
 	}
@@ -137,7 +137,7 @@ func (c *Coordinator) AdvancePhase(next scanmodel.Phase) error {
 	if !allowed {
 		return ErrInvalidTransition
 	}
-	nextSeq, err := nextSequence(c.snapshot.Sequence)
+	nextSeq, err := nextProgressSequence(c.snapshot.Sequence)
 	if err != nil {
 		return err
 	}
@@ -147,16 +147,20 @@ func (c *Coordinator) AdvancePhase(next scanmodel.Phase) error {
 }
 
 // RequestCancel requests cooperative cancellation. It is idempotent and safe
-// on idle and terminal scans, changing nothing in those states.
+// on idle and terminal scans, changing nothing in those states. Cancellation
+// signaling is independent of progress-event sequence allocation: when no
+// progress sequence remains, status still transitions to cancelling and the
+// cancellation hook is still invoked without emitting a duplicate-sequence
+// progress event.
 func (c *Coordinator) RequestCancel() scanmodel.Snapshot {
 	c.mu.Lock()
 	var hook func()
 	if c.snapshot.Status == scanmodel.StatusRunning {
-		if nextSeq, err := nextSequence(c.snapshot.Sequence); err == nil {
-			c.snapshot.Status = scanmodel.StatusCancelling
+		c.snapshot.Status = scanmodel.StatusCancelling
+		if nextSeq, err := nextProgressSequence(c.snapshot.Sequence); err == nil {
 			c.commitProgressLocked(nextSeq)
-			hook = c.cancelHook
 		}
+		hook = c.cancelHook
 	}
 	snap := cloneSnapshot(c.snapshot)
 	c.mu.Unlock()
@@ -182,7 +186,7 @@ func (c *Coordinator) UpdateAggregate(agg scanmodel.Aggregate) error {
 	if !agg.DedupState.Valid() {
 		return ErrInvalidDedupState
 	}
-	nextSeq, err := nextSequence(c.snapshot.Sequence)
+	nextSeq, err := nextProgressSequence(c.snapshot.Sequence)
 	if err != nil {
 		return err
 	}
@@ -224,7 +228,7 @@ func (c *Coordinator) RecordError(sample scanmodel.ErrorSample) error {
 		}
 	}
 
-	nextSeq, err := nextSequence(c.snapshot.Sequence)
+	nextSeq, err := nextProgressSequence(c.snapshot.Sequence)
 	if err != nil {
 		return err
 	}
@@ -459,8 +463,16 @@ func (c *Coordinator) commitProgressLocked(sequence uint64) {
 }
 
 func (c *Coordinator) commitTerminalLocked(status scanmodel.Status) (scanmodel.Snapshot, error) {
-	nextSeq, err := nextSequence(c.snapshot.Sequence)
+	nextSeq, err := nextTerminalSequence(c.snapshot.Sequence)
 	if err != nil {
+		// Forced maximum sequence: commit terminal state and retire active
+		// workers without wrapping/reusing the sequence or emitting a
+		// duplicate-sequence terminal event.
+		c.snapshot.Status = status
+		c.snapshot.Phase = scanmodel.PhaseFinalized
+		c.stopAllWorkersLocked()
+		c.terminalDelivered = true
+		c.pendingTerminal = nil
 		return cloneSnapshot(c.snapshot), err
 	}
 	c.snapshot.Status = status
@@ -516,7 +528,16 @@ func incrementCounter(total uint64) (uint64, bool) {
 	return total + 1, true
 }
 
-func nextSequence(current uint64) (uint64, error) {
+const maxProgressSequence uint64 = math.MaxUint64 - 1
+
+func nextProgressSequence(current uint64) (uint64, error) {
+	if current >= maxProgressSequence {
+		return 0, ErrSequenceOverflow
+	}
+	return current + 1, nil
+}
+
+func nextTerminalSequence(current uint64) (uint64, error) {
 	if current == math.MaxUint64 {
 		return 0, ErrSequenceOverflow
 	}

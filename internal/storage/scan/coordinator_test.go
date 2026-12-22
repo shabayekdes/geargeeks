@@ -1,13 +1,17 @@
 package scan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/shabayekdes/geargeeks/internal/storage/fsmeta"
 	"github.com/shabayekdes/geargeeks/internal/storage/scanmodel"
 )
 
@@ -768,35 +772,40 @@ func setCoordinatorSequence(c *Coordinator, sequence uint64) {
 }
 
 func TestSequenceOverflowFailsSafely(t *testing.T) {
-	t.Run("start", func(t *testing.T) {
-		sink := &recordingSink{}
-		c := newTestCoordinator(t, Config{EventSink: sink})
-		setCoordinatorSequence(c, math.MaxUint64)
-		before := c.Snapshot()
-		if _, err := c.Start(); !errors.Is(err, ErrSequenceOverflow) {
-			t.Fatalf("Start error = %v, want ErrSequenceOverflow", err)
-		}
-		if got := c.Snapshot(); !reflect.DeepEqual(got, before) {
-			t.Fatalf("snapshot changed on Start overflow: before %+v after %+v", before, got)
-		}
-		if len(sink.events) != 0 {
-			t.Fatalf("Start overflow emitted events: %+v", sink.events)
+	t.Run("start rejects reserved max progress and forced max sequences", func(t *testing.T) {
+		for _, seq := range []uint64{maxProgressSequence, math.MaxUint64} {
+			sink := &recordingSink{}
+			c := newTestCoordinator(t, Config{EventSink: sink})
+			setCoordinatorSequence(c, seq)
+			before := c.Snapshot()
+			if _, err := c.Start(); !errors.Is(err, ErrSequenceOverflow) {
+				t.Fatalf("Start at seq %d error = %v, want ErrSequenceOverflow", seq, err)
+			}
+			if got := c.Snapshot(); !reflect.DeepEqual(got, before) {
+				t.Fatalf("snapshot changed on Start overflow at seq %d: before %+v after %+v", seq, before, got)
+			}
+			if len(sink.events) != 0 {
+				t.Fatalf("Start overflow at seq %d emitted events: %+v", seq, sink.events)
+			}
 		}
 	})
 
-	t.Run("running transitions and terminals", func(t *testing.T) {
+	t.Run("reserved terminal sequence protects MaxUint64 from progress and allows cancel + terminal", func(t *testing.T) {
 		sink := &recordingSink{}
 		c := newTestCoordinator(t, Config{TaskCapacity: 4, WorkerSlots: 2, EventSink: sink})
 		if _, err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.StartWorker(0); err != nil {
-			t.Fatal(err)
-		}
-		setCoordinatorSequence(c, math.MaxUint64)
+		inc := mustStartWorker(t, c, 0)
+		taskID := mustAdmit(t, c, 1, inc)
+
+		var hookCalls atomic.Int32
+		c.setCancelHook(func() { hookCalls.Add(1) })
+		setCoordinatorSequence(c, maxProgressSequence)
 		before := c.Snapshot()
 		eventsBefore := len(sink.events)
 
+		// Progress events must not consume the reserved math.MaxUint64 terminal sequence.
 		if err := c.AdvancePhase(scanmodel.PhaseAnalysis); !errors.Is(err, ErrSequenceOverflow) {
 			t.Fatalf("AdvancePhase error = %v, want ErrSequenceOverflow", err)
 		}
@@ -809,20 +818,419 @@ func TestSequenceOverflowFailsSafely(t *testing.T) {
 		}); !errors.Is(err, ErrSequenceOverflow) {
 			t.Fatalf("RecordError error = %v, want ErrSequenceOverflow", err)
 		}
-		if got := c.RequestCancel(); !reflect.DeepEqual(got, before) {
-			t.Fatalf("RequestCancel changed snapshot on overflow: before %+v after %+v", before, got)
-		}
-		if _, err := c.Finalize(); !errors.Is(err, ErrSequenceOverflow) {
-			t.Fatalf("Finalize error = %v, want ErrSequenceOverflow", err)
-		}
-		if _, err := c.Fail(); !errors.Is(err, ErrSequenceOverflow) {
-			t.Fatalf("Fail error = %v, want ErrSequenceOverflow", err)
-		}
 		if got := c.Snapshot(); !reflect.DeepEqual(got, before) {
-			t.Fatalf("snapshot changed on overflow: before %+v after %+v", before, got)
+			t.Fatalf("progress overflow mutated snapshot: before %+v after %+v", before, got)
 		}
 		if len(sink.events) != eventsBefore {
-			t.Fatalf("overflow emitted events: before %d after %d", eventsBefore, len(sink.events))
+			t.Fatalf("progress overflow emitted events: before %d after %d", eventsBefore, len(sink.events))
+		}
+
+		// RequestCancel must still transition to cancelling and invoke the cancel hook without emitting a progress event.
+		firstCancel := c.RequestCancel()
+		if firstCancel.Status != scanmodel.StatusCancelling || firstCancel.Sequence != maxProgressSequence {
+			t.Fatalf("first RequestCancel = %+v, want cancelling at seq %d", firstCancel, maxProgressSequence)
+		}
+		if hookCalls.Load() != 1 {
+			t.Fatalf("cancel hook calls = %d, want 1", hookCalls.Load())
+		}
+		if len(sink.events) != eventsBefore {
+			t.Fatalf("cancel at max progress emitted event: before %d after %d", eventsBefore, len(sink.events))
+		}
+
+		// Repeated RequestCancel must remain safe and idempotent.
+		secondCancel := c.RequestCancel()
+		if !reflect.DeepEqual(secondCancel, firstCancel) {
+			t.Fatalf("second RequestCancel changed snapshot: %+v vs %+v", secondCancel, firstCancel)
+		}
+		if hookCalls.Load() != 1 {
+			t.Fatalf("repeated RequestCancel re-invoked hook: calls = %d, want 1", hookCalls.Load())
+		}
+		if len(sink.events) != eventsBefore {
+			t.Fatalf("repeated RequestCancel emitted event: %+v", sink.events)
+		}
+
+		// Finalize must claim the reserved math.MaxUint64 sequence, retire workers, and emit the single terminal event.
+		finalSnap, err := c.Finalize()
+		if err != nil {
+			t.Fatalf("Finalize at reserved terminal sequence failed: %v", err)
+		}
+		if finalSnap.Status != scanmodel.StatusCancelled || finalSnap.Phase != scanmodel.PhaseFinalized || finalSnap.Sequence != math.MaxUint64 {
+			t.Fatalf("final snapshot = %+v, want cancelled/finalized/MaxUint64", finalSnap)
+		}
+		if state, ok := c.TaskState(taskID); !ok || state != TaskStateFailed {
+			t.Fatalf("leased task state after Finalize = %q, %v; want failed, true", state, ok)
+		}
+		if len(sink.events) != eventsBefore+1 {
+			t.Fatalf("events = %d, want %d", len(sink.events), eventsBefore+1)
+		}
+		term := sink.events[len(sink.events)-1]
+		if term.Kind != EventKindTerminal || term.Snapshot.Sequence != math.MaxUint64 || term.Snapshot.Status != scanmodel.StatusCancelled {
+			t.Fatalf("terminal event = %+v, want terminal cancelled at MaxUint64", term)
+		}
+
+		// Terminal state must be immutable and finalization strictly once.
+		if _, err := c.Finalize(); !errors.Is(err, ErrAlreadyTerminal) {
+			t.Fatalf("second Finalize error = %v, want ErrAlreadyTerminal", err)
+		}
+		if _, err := c.Fail(); !errors.Is(err, ErrAlreadyTerminal) {
+			t.Fatalf("Fail after Finalize error = %v, want ErrAlreadyTerminal", err)
+		}
+		if after := c.RequestCancel(); !reflect.DeepEqual(after, finalSnap) {
+			t.Fatalf("RequestCancel after terminal changed snapshot: %+v vs %+v", after, finalSnap)
+		}
+		if hookCalls.Load() != 1 {
+			t.Fatalf("cancel hook calls after terminal = %d, want 1", hookCalls.Load())
+		}
+		if len(sink.events) != eventsBefore+1 {
+			t.Fatalf("post-terminal calls emitted extra events: %+v", sink.events)
+		}
+	})
+
+	t.Run("forced MaxUint64 cancels with hook and finalizes internally without duplicate sequence", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			useFail    bool
+			wantStatus scanmodel.Status
+		}{
+			{name: "cancel_and_finalize", useFail: false, wantStatus: scanmodel.StatusCancelled},
+			{name: "cancel_and_fail", useFail: true, wantStatus: scanmodel.StatusFailed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sink := &recordingSink{}
+				c := newTestCoordinator(t, Config{TaskCapacity: 4, WorkerSlots: 2, EventSink: sink})
+				if _, err := c.Start(); err != nil {
+					t.Fatal(err)
+				}
+				inc := mustStartWorker(t, c, 0)
+				taskID := mustAdmit(t, c, 1, inc)
+
+				var hookCalls atomic.Int32
+				c.setCancelHook(func() { hookCalls.Add(1) })
+				setCoordinatorSequence(c, math.MaxUint64)
+				before := c.Snapshot()
+				eventsBefore := len(sink.events)
+
+				if err := c.AdvancePhase(scanmodel.PhaseAnalysis); !errors.Is(err, ErrSequenceOverflow) {
+					t.Fatalf("AdvancePhase error = %v, want ErrSequenceOverflow", err)
+				}
+				if err := c.UpdateAggregate(scanmodel.Aggregate{DedupState: scanmodel.DedupExact}); !errors.Is(err, ErrSequenceOverflow) {
+					t.Fatalf("UpdateAggregate error = %v, want ErrSequenceOverflow", err)
+				}
+				if err := c.RecordError(scanmodel.ErrorSample{
+					Class: scanmodel.ErrClassIO,
+					Op:    scanmodel.OpReadDir,
+				}); !errors.Is(err, ErrSequenceOverflow) {
+					t.Fatalf("RecordError error = %v, want ErrSequenceOverflow", err)
+				}
+				if got := c.Snapshot(); !reflect.DeepEqual(got, before) {
+					t.Fatalf("progress overflow mutated snapshot: before %+v after %+v", before, got)
+				}
+
+				// RequestCancel must transition to cancelling and invoke the hook even at math.MaxUint64.
+				firstCancel := c.RequestCancel()
+				if firstCancel.Status != scanmodel.StatusCancelling || firstCancel.Sequence != math.MaxUint64 {
+					t.Fatalf("RequestCancel at MaxUint64 = %+v, want cancelling at MaxUint64", firstCancel)
+				}
+				if hookCalls.Load() != 1 {
+					t.Fatalf("cancel hook calls = %d, want 1", hookCalls.Load())
+				}
+				secondCancel := c.RequestCancel()
+				if !reflect.DeepEqual(secondCancel, firstCancel) {
+					t.Fatalf("repeated RequestCancel changed snapshot: %+v vs %+v", secondCancel, firstCancel)
+				}
+				if hookCalls.Load() != 1 {
+					t.Fatalf("repeated RequestCancel re-invoked hook: calls = %d, want 1", hookCalls.Load())
+				}
+
+				// Finalization must clean up workers, commit internal terminal state without wrapping or duplicating sequence, and return ErrSequenceOverflow.
+				var (
+					finalSnap scanmodel.Snapshot
+					err       error
+				)
+				if tc.useFail {
+					finalSnap, err = c.Fail()
+				} else {
+					finalSnap, err = c.Finalize()
+				}
+				if !errors.Is(err, ErrSequenceOverflow) {
+					t.Fatalf("terminal error = %v, want ErrSequenceOverflow", err)
+				}
+				if finalSnap.Status != tc.wantStatus || finalSnap.Phase != scanmodel.PhaseFinalized || finalSnap.Sequence != math.MaxUint64 {
+					t.Fatalf("final snapshot = %+v, want %q/finalized/MaxUint64", finalSnap, tc.wantStatus)
+				}
+				if state, ok := c.TaskState(taskID); !ok || state != TaskStateFailed {
+					t.Fatalf("leased task state after overflow terminal = %q, %v; want failed, true", state, ok)
+				}
+				if _, err := c.StartWorker(0); !errors.Is(err, ErrNotRunning) {
+					t.Fatalf("StartWorker after overflow terminal = %v, want ErrNotRunning", err)
+				}
+
+				// No duplicate-sequence progress or terminal event may be emitted, and FlushTerminal must be a no-op.
+				if len(sink.events) != eventsBefore {
+					t.Fatalf("overflow emitted duplicate-sequence events: before %d after %d (%+v)", eventsBefore, len(sink.events), sink.events)
+				}
+				if err := c.FlushTerminal(); err != nil {
+					t.Fatalf("FlushTerminal: %v", err)
+				}
+				if len(sink.events) != eventsBefore {
+					t.Fatalf("FlushTerminal emitted duplicate-sequence event: %+v", sink.events)
+				}
+
+				// Subsequent finalization or mutation attempts must see immutable terminal state.
+				if _, err := c.Finalize(); !errors.Is(err, ErrAlreadyTerminal) {
+					t.Fatalf("second Finalize error = %v, want ErrAlreadyTerminal", err)
+				}
+				if _, err := c.Fail(); !errors.Is(err, ErrAlreadyTerminal) {
+					t.Fatalf("second Fail error = %v, want ErrAlreadyTerminal", err)
+				}
+				if got := c.RequestCancel(); !reflect.DeepEqual(got, finalSnap) {
+					t.Fatalf("RequestCancel after terminal mutated snapshot: %+v vs %+v", got, finalSnap)
+				}
+				if got := c.Snapshot(); !reflect.DeepEqual(got, finalSnap) {
+					t.Fatalf("terminal snapshot mutated: %+v vs %+v", got, finalSnap)
+				}
+				if hookCalls.Load() != 1 {
+					t.Fatalf("hook calls after terminal = %d, want 1", hookCalls.Load())
+				}
+			})
+		}
+	})
+}
+
+func TestCancelAtSequenceLimitStopsActiveRunAndFinalizes(t *testing.T) {
+	assertStrictEventOrder := func(t *testing.T, events []Event) {
+		t.Helper()
+		var prev uint64
+		for i, ev := range events {
+			if ev.Snapshot.Sequence == 0 || ev.Snapshot.Sequence <= prev {
+				t.Fatalf("event %d sequence %d is not strictly greater than previous %d (events=%+v)",
+					i, ev.Snapshot.Sequence, prev, events)
+			}
+			prev = ev.Snapshot.Sequence
+		}
+	}
+
+	t.Run("reserved terminal sequence stops scan and emits single MaxUint64 terminal event", func(t *testing.T) {
+		sink := &recordingSink{}
+		m := NewManager()
+		c, err := m.Start(Config{
+			ScanID:              "scan-seq-reserved",
+			TaskCapacity:        4,
+			WorkerSlots:         2,
+			ErrorSampleCapacity: 4,
+			EventSink:           sink,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		workerEntered := make(chan struct{})
+		workerSawCancel := make(chan struct{})
+		var enteredOnce sync.Once
+
+		src := &fakeSource{}
+		src.readDirFn = func(ctx context.Context, root *fakeHandle, task fsmeta.DirTask, batchSize int, sink fsmeta.DirSink) (fsmeta.SkipCounts, error) {
+			enteredOnce.Do(func() { close(workerEntered) })
+			<-ctx.Done()
+			close(workerSawCancel)
+			return fsmeta.SkipCounts{}, ctx.Err()
+		}
+
+		done := make(chan struct{})
+		var (
+			res    RunResult
+			runErr error
+		)
+		go func() {
+			defer close(done)
+			res, runErr = Run(context.Background(), RunConfig[*fakeHandle, *fakeHandle]{
+				Coordinator: c,
+				Source:      src,
+				Request:     fsmeta.RootRequest{Path: "/r"},
+				BatchSize:   4,
+			})
+		}()
+
+		select {
+		case <-workerEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for worker to enter ReadDir")
+		}
+
+		// Simulate progress sequence reaching the reserved maximum before cancelling.
+		setCoordinatorSequence(c, maxProgressSequence)
+
+		var cancelWG sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			cancelWG.Add(1)
+			go func() {
+				defer cancelWG.Done()
+				_, _ = m.Cancel("scan-seq-reserved")
+			}()
+		}
+		cancelWG.Wait()
+
+		select {
+		case <-workerSawCancel:
+		case <-time.After(3 * time.Second):
+			t.Fatal("worker did not observe cancellation hook at maxProgressSequence")
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("scan.Run did not stop after RequestCancel at maxProgressSequence")
+		}
+
+		if runErr != nil {
+			t.Fatalf("scan.Run error = %v, want nil", runErr)
+		}
+		if res.Snapshot.Status != scanmodel.StatusCancelled || res.Snapshot.Phase != scanmodel.PhaseFinalized || res.Snapshot.Sequence != math.MaxUint64 {
+			t.Fatalf("snapshot = %+v, want cancelled/finalized/MaxUint64", res.Snapshot)
+		}
+		if res.FinalRetainedMetadataBytes != 0 || res.FinalLiveAncestryNodes != 0 || res.FinalTransientMemoryBytes != 0 {
+			t.Fatalf("leaked resources: meta=%d nodes=%d transient=%d",
+				res.FinalRetainedMetadataBytes, res.FinalLiveAncestryNodes, res.FinalTransientMemoryBytes)
+		}
+		if !src.anchor.closed.Load() {
+			t.Fatal("anchor handle not closed")
+		}
+		for i, w := range src.workers {
+			if !w.closed.Load() {
+				t.Fatalf("worker %d handle not closed", i)
+			}
+		}
+
+		assertStrictEventOrder(t, sink.events)
+		if len(sink.events) != 3 {
+			t.Fatalf("events = %d (%+v), want start + analysis + single terminal at MaxUint64", len(sink.events), sink.events)
+		}
+		last := sink.events[len(sink.events)-1]
+		if last.Kind != EventKindTerminal || last.Snapshot.Sequence != math.MaxUint64 || last.Snapshot.Status != scanmodel.StatusCancelled {
+			t.Fatalf("terminal event = %+v, want terminal cancelled at MaxUint64", last)
+		}
+
+		// Manager must accept a subsequent scan because the cancelled scan finalized cleanly.
+		nextCoord, err := m.Start(Config{ScanID: "scan-seq-reserved-next", TaskCapacity: 2, WorkerSlots: 1})
+		if err != nil {
+			t.Fatalf("Manager.Start after reserved-sequence cancellation failed: %v", err)
+		}
+		if _, err := nextCoord.Finalize(); err != nil {
+			t.Fatalf("nextCoord.Finalize: %v", err)
+		}
+	})
+
+	t.Run("forced MaxUint64 stops scan, finalizes internally, returns ErrSequenceOverflow, emits no duplicate", func(t *testing.T) {
+		sink := &recordingSink{}
+		m := NewManager()
+		c, err := m.Start(Config{
+			ScanID:              "scan-seq-max",
+			TaskCapacity:        4,
+			WorkerSlots:         2,
+			ErrorSampleCapacity: 4,
+			EventSink:           sink,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		workerEntered := make(chan struct{})
+		workerSawCancel := make(chan struct{})
+		var enteredOnce sync.Once
+
+		src := &fakeSource{}
+		src.readDirFn = func(ctx context.Context, root *fakeHandle, task fsmeta.DirTask, batchSize int, sink fsmeta.DirSink) (fsmeta.SkipCounts, error) {
+			enteredOnce.Do(func() { close(workerEntered) })
+			<-ctx.Done()
+			close(workerSawCancel)
+			return fsmeta.SkipCounts{}, ctx.Err()
+		}
+
+		done := make(chan struct{})
+		var (
+			res    RunResult
+			runErr error
+		)
+		go func() {
+			defer close(done)
+			res, runErr = Run(context.Background(), RunConfig[*fakeHandle, *fakeHandle]{
+				Coordinator: c,
+				Source:      src,
+				Request:     fsmeta.RootRequest{Path: "/r"},
+				BatchSize:   4,
+			})
+		}()
+
+		select {
+		case <-workerEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for worker to enter ReadDir")
+		}
+
+		// Force the coordinator sequence to math.MaxUint64 before cancelling.
+		setCoordinatorSequence(c, math.MaxUint64)
+
+		var cancelWG sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			cancelWG.Add(1)
+			go func() {
+				defer cancelWG.Done()
+				_, _ = m.Cancel("scan-seq-max")
+			}()
+		}
+		cancelWG.Wait()
+
+		select {
+		case <-workerSawCancel:
+		case <-time.After(3 * time.Second):
+			t.Fatal("worker did not observe cancellation hook at forced math.MaxUint64")
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("scan.Run did not stop after RequestCancel at forced math.MaxUint64")
+		}
+
+		if !errors.Is(runErr, ErrSequenceOverflow) {
+			t.Fatalf("scan.Run error = %v, want ErrSequenceOverflow", runErr)
+		}
+		if res.Snapshot.Status != scanmodel.StatusCancelled || res.Snapshot.Phase != scanmodel.PhaseFinalized || res.Snapshot.Sequence != math.MaxUint64 {
+			t.Fatalf("snapshot = %+v, want cancelled/finalized/MaxUint64", res.Snapshot)
+		}
+		if res.FinalRetainedMetadataBytes != 0 || res.FinalLiveAncestryNodes != 0 || res.FinalTransientMemoryBytes != 0 {
+			t.Fatalf("leaked resources: meta=%d nodes=%d transient=%d",
+				res.FinalRetainedMetadataBytes, res.FinalLiveAncestryNodes, res.FinalTransientMemoryBytes)
+		}
+		if !src.anchor.closed.Load() {
+			t.Fatal("anchor handle not closed")
+		}
+		for i, w := range src.workers {
+			if !w.closed.Load() {
+				t.Fatalf("worker %d handle not closed", i)
+			}
+		}
+
+		// Only the pre-overflow start + analysis progress events should exist; no duplicate/invalid sequence emitted.
+		assertStrictEventOrder(t, sink.events)
+		if len(sink.events) != 2 {
+			t.Fatalf("events = %d (%+v), want only start + analysis before forced MaxUint64", len(sink.events), sink.events)
+		}
+		if _, err := c.Finalize(); !errors.Is(err, ErrAlreadyTerminal) {
+			t.Fatalf("post-run Finalize error = %v, want ErrAlreadyTerminal", err)
+		}
+		if err := c.FlushTerminal(); err != nil {
+			t.Fatalf("FlushTerminal: %v", err)
+		}
+		if len(sink.events) != 2 {
+			t.Fatalf("FlushTerminal emitted event after overflow: %+v", sink.events)
+		}
+
+		// Manager must not remain wedged after forced-MaxUint64 cancellation.
+		nextCoord, err := m.Start(Config{ScanID: "scan-seq-max-next", TaskCapacity: 2, WorkerSlots: 1})
+		if err != nil {
+			t.Fatalf("Manager.Start after forced-MaxUint64 cancellation failed: %v", err)
+		}
+		if _, err := nextCoord.Finalize(); err != nil {
+			t.Fatalf("nextCoord.Finalize: %v", err)
 		}
 	})
 }
