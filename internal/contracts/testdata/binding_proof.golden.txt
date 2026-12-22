@@ -230,3 +230,138 @@ export interface VolumeOverview {
     "HiddenNetworkCount": number;
     "Truncated": boolean;
 }
+
+export interface ProviderInfo {
+    "ID": string;
+    "Name": string;
+    "Version": string;
+    "Tier": string;
+    "Platform": string;
+    "Enabled": boolean;
+    "Description": string;
+    "Rationale": string;
+}
+
+export interface CleanupCandidate {
+    "ItemID": string;
+    "ProviderID": string;
+    "Path": string;
+    "Sizes": SizeMeasures;
+    "Tier": string;
+    "Rationale": string;
+    "Protected": boolean;
+    "ProtectionReason": string;
+    "Preconditions": string[] | null;
+    "PreservedSubpaths": string[] | null;
+    "RecoveryDisposition": string;
+    "EstimatedBytes": number;
+    "AllocatedSizeAvailable": boolean;
+}
+
+export interface ProtectedPathVerdict {
+    "Protected": boolean;
+    "Reason": string;
+    "Class": string;
+    "IdentityMatch": boolean;
+    "MountBoundary": boolean;
+}
+
+export interface CleanupPreview {
+    "PreviewID": string;
+    "CreatedAt": string;
+    "ExpiresAt": string;
+    "ManifestHash": string;
+    "Items": CleanupPreviewItem[] | null;
+    "TotalsByTier": TierEstimate[] | null;
+    "EstimateLabel": string;
+    "ProviderVersions": string[] | null;
+    "PolicyVersion": string;
+    "BlockedItems": CleanupPreviewItem[] | null;
+    "Expired": boolean;
+}
+
+export interface CleanupPreviewItem {
+    "ItemID": string;
+    "ProviderID": string;
+    "Path": string;
+    "Tier": string;
+    "Operation": string;
+    "EstimatedBytes": number;
+    "EstimateBasis": string;
+    "Recoverable": boolean;
+    "RecoveryNote": string;
+    "Preconditions": string[] | null;
+    "Warnings": string[] | null;
+}
+
+export interface CleanupDryRunResult {
+    "PreviewID": string;
+    "ZeroMutation": boolean;
+    "Repeatable": boolean;
+    "PerItem": CleanupDryRunItemOutcome[] | null;
+}
+
+export interface CleanupDryRunItemOutcome {
+    "ItemID": string;
+    "WouldClean": boolean;
+    "WouldSkip": boolean;
+    "Error": boolean;
+    "Reason": string;
+    "EstimatedBytes": number;
+}
+
+export interface ConfirmationToken {
+    "TokenRef": string;
+    "PreviewID": string;
+    "SelectionHash": string;
+    "IssuedAt": string;
+    "ExpiresAt": string;
+    "SingleUse": boolean;
+    "Consumed": boolean;
+}
+
+export interface RevalidationResult {
+    "ItemID": string;
+    "Valid": boolean;
+    "Reason": string;
+    "IdentityMatch": boolean;
+    "MountStable": boolean;
+    "ProtectedOK": boolean;
+    "PreconditionOK": boolean;
+    "NoSymlinkSwap": boolean;
+}
+
+export interface AuditIntent {
+    "OperationID": string;
+    "PreviewID": string;
+    "StartedAt": string;
+    "Status": string;
+    "ProviderVersions": string[] | null;
+    "PolicyVersion": string;
+}
+
+export interface AuditItemOutcome {
+    "ItemID": string;
+    "Outcome": string;
+    "Reason": string;
+    "ErrorClass": string;
+    "Revalidated": boolean;
+    "MeasuredBytes": number;
+}
+
+export interface AuditRecord {
+    "OperationID": string;
+    "PreviewID": string;
+    "StartedAt": string;
+    "FinishedAt": string;
+    "Status": string;
+    "ItemOutcomes": AuditItemOutcome[] | null;
+    "EstimatedBytes": number;
+    "MeasuredBytes": number;
+    "RecoveryDisposition": string;
+    "ElevationUsed": boolean;
+    "ConfirmationRef": string;
+    "PolicyVersion": string;
+    "PreviousHash": string;
+    "RecordHash": string;
+}
