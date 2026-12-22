@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand"
 	"reflect"
 	"sort"
+	"sync"
 	"testing"
 
 	"github.com/shabayekdes/geargeeks/internal/storage/fsmeta"
@@ -527,12 +529,11 @@ func TestFourSizeMeasuresForUnavailableAndUnsupportedIdentities(t *testing.T) {
 }
 
 type analyzerStateSnapshot struct {
-	aggregate          scanmodel.Aggregate
-	identities         map[identityKey]struct{}
-	candidates         []File
-	candidateTruncated bool
-	maxExcludedSize    uint64
-	maxExcludedSet     bool
+	aggregate                 scanmodel.Aggregate
+	identities                map[identityKey]struct{}
+	logicalCandidates         candidateSet
+	allocatedCandidates       candidateSet
+	allocatedUnavailableFiles uint64
 }
 
 func captureAnalyzerState(a *Analyzer) analyzerStateSnapshot {
@@ -540,15 +541,16 @@ func captureAnalyzerState(a *Analyzer) analyzerStateSnapshot {
 	for key := range a.identities {
 		identities[key] = struct{}{}
 	}
-	candidates := make([]File, len(a.candidates))
-	copy(candidates, a.candidates)
+	logicalCandidates := a.logicalCandidates
+	logicalCandidates.heap.files = append([]File(nil), a.logicalCandidates.heap.files...)
+	allocatedCandidates := a.allocatedCandidates
+	allocatedCandidates.heap.files = append([]File(nil), a.allocatedCandidates.heap.files...)
 	return analyzerStateSnapshot{
-		aggregate:          a.aggregate,
-		identities:         identities,
-		candidates:         candidates,
-		candidateTruncated: a.candidateTruncated,
-		maxExcludedSize:    a.maxExcludedSize,
-		maxExcludedSet:     a.maxExcludedSet,
+		aggregate:                 a.aggregate,
+		identities:                identities,
+		logicalCandidates:         logicalCandidates,
+		allocatedCandidates:       allocatedCandidates,
+		allocatedUnavailableFiles: a.allocatedUnavailableFiles,
 	}
 }
 
@@ -789,6 +791,9 @@ func referenceLess(a, b File) bool {
 	if a.Linked != b.Linked {
 		return a.Linked
 	}
+	if a.CountedInTotals != b.CountedInTotals {
+		return a.CountedInTotals
+	}
 	return false
 }
 
@@ -826,6 +831,7 @@ func TestLargestFilesMatchesBruteForceReference(t *testing.T) {
 				ModTime:            entry.ModTime,
 				LinkCount:          links,
 				Linked:             links > 1,
+				CountedInTotals:    true,
 			},
 		})
 	}
@@ -971,4 +977,584 @@ func TestLargestFilesPaginationEdgeCasesAndLimitCap(t *testing.T) {
 			t.Fatalf("limit above MaxQueryLimit error = %v, want ErrInvalidLimit", err)
 		}
 	})
+}
+
+func referenceLessForMetric(metric Metric, a, b File) bool {
+	if metric == MetricAllocated {
+		if a.AllocatedSizeBytes != b.AllocatedSizeBytes {
+			return a.AllocatedSizeBytes > b.AllocatedSizeBytes
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		if a.LogicalSizeBytes != b.LogicalSizeBytes {
+			return a.LogicalSizeBytes > b.LogicalSizeBytes
+		}
+	} else {
+		if a.LogicalSizeBytes != b.LogicalSizeBytes {
+			return a.LogicalSizeBytes > b.LogicalSizeBytes
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		if a.AllocatedSizeUnavailable != b.AllocatedSizeUnavailable {
+			return !a.AllocatedSizeUnavailable
+		}
+		if a.AllocatedSizeBytes != b.AllocatedSizeBytes {
+			return a.AllocatedSizeBytes > b.AllocatedSizeBytes
+		}
+	}
+	if a.ModTime != b.ModTime {
+		return a.ModTime > b.ModTime
+	}
+	if a.LinkCount != b.LinkCount {
+		return a.LinkCount > b.LinkCount
+	}
+	if a.Linked != b.Linked {
+		return a.Linked
+	}
+	if a.CountedInTotals != b.CountedInTotals {
+		return a.CountedInTotals
+	}
+	return false
+}
+
+func TestLargestFilesRandomizedMatchesBruteForceForBothMetrics(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261222))
+	const (
+		totalEntries = 180
+		capacity     = 13
+	)
+	entries := make([]fsmeta.Entry, 0, totalEntries)
+	files := make([]File, 0, totalEntries)
+	unavailableCount := uint64(0)
+	for i := 0; i < totalEntries; i++ {
+		unavailable := i%11 == 0
+		allocated := int64(rng.Intn(9) * 4096)
+		if unavailable {
+			allocated = 0
+			unavailableCount++
+		}
+		links := uint64(1 + rng.Intn(3))
+		entry := fsmeta.Entry{
+			Path:                     fmt.Sprintf("/root/dir-%02d/file-%03d", i%17, i),
+			Kind:                     fsmeta.EntryKindRegular,
+			Size:                     int64(rng.Intn(9) * 2048),
+			AllocatedSize:            allocated,
+			AllocatedSizeUnavailable: unavailable,
+			ModTime:                  int64(rng.Intn(4)) * 1_000_000_000,
+			Identity: fsmeta.FileIdentity{
+				VolumeID:     1,
+				FileID:       uint64(1000 + i),
+				Links:        links,
+				Availability: fsmeta.IdentityAvailable,
+			},
+		}
+		entries = append(entries, entry)
+		files = append(files, File{
+			Path:                     entry.Path,
+			LogicalSizeBytes:         uint64(entry.Size),
+			AllocatedSizeBytes:       uint64(entry.AllocatedSize),
+			AllocatedSizeUnavailable: unavailable,
+			ModTime:                  entry.ModTime,
+			LinkCount:                links,
+			Linked:                   links > 1,
+			CountedInTotals:          true,
+		})
+	}
+
+	a, err := New(Config{HardlinkCapacity: 100, TopFileCapacity: capacity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		if err := a.AddEntry(entries[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := a.Result().AllocatedSizeUnavailableFiles; got != unavailableCount {
+		t.Fatalf("AllocatedSizeUnavailableFiles = %d, want %d", got, unavailableCount)
+	}
+
+	for _, metric := range []Metric{MetricLogical, MetricAllocated} {
+		t.Run(string(metric), func(t *testing.T) {
+			eligible := make([]File, 0, len(files))
+			for _, f := range files {
+				if metric == MetricAllocated && f.AllocatedSizeUnavailable {
+					continue
+				}
+				eligible = append(eligible, f)
+			}
+			sort.SliceStable(eligible, func(i, j int) bool {
+				return referenceLessForMetric(metric, eligible[i], eligible[j])
+			})
+			want := eligible
+			if len(want) > capacity {
+				want = eligible[:capacity]
+			}
+
+			got, err := a.LargestFiles(Query{Metric: metric, Limit: capacity})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Metric != metric {
+				t.Fatalf("result metric = %q, want %q", got.Metric, metric)
+			}
+			if !reflect.DeepEqual(got.Files, want) {
+				t.Fatalf("top-K (%s) = %+v, want brute-force %+v", metric, got.Files, want)
+			}
+			wantTruncated := len(eligible) > capacity
+			if got.Truncated != wantTruncated {
+				t.Fatalf("Truncated = %v, want %v", got.Truncated, wantTruncated)
+			}
+			if got.AllocatedSizeUnavailableFiles != unavailableCount {
+				t.Fatalf("result unavailable count = %d, want %d", got.AllocatedSizeUnavailableFiles, unavailableCount)
+			}
+
+			var paged []File
+			cursor := ""
+			for {
+				page, err := a.LargestFiles(Query{Metric: metric, Limit: 4, Cursor: cursor})
+				if err != nil {
+					t.Fatalf("paged query: %v", err)
+				}
+				paged = append(paged, page.Files...)
+				if !page.MoreAvailable {
+					break
+				}
+				cursor = page.NextCursor
+			}
+			if !reflect.DeepEqual(paged, want) {
+				t.Fatalf("paged (%s) = %+v, want %+v", metric, paged, want)
+			}
+		})
+	}
+}
+
+func TestLargestFilesExactThresholdBoundaryAndPerMetricTruncation(t *testing.T) {
+	a, _ := New(Config{HardlinkCapacity: 10, TopFileCapacity: 1})
+	entries := []fsmeta.Entry{
+		regular("/logical-big", 200, 4096, uniqueIdentity(1, 1)),
+		regular("/logical-mid", 100, 8192, uniqueIdentity(1, 2)),
+		regular("/allocated-big", 50, 12288, uniqueIdentity(1, 3)),
+	}
+	if err := a.AddEntries(entries); err != nil {
+		t.Fatal(err)
+	}
+
+	// Logical metric retains /logical-big; /logical-mid (100) is excluded and
+	// /allocated-big (50) is below 100.
+	logicalBoundary, err := a.LargestFiles(Query{Metric: MetricLogical, MinSizeBytes: 100, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(logicalBoundary.Files); !reflect.DeepEqual(got, []string{"/logical-big"}) {
+		t.Fatalf("logical boundary paths = %v", got)
+	}
+	if !logicalBoundary.Truncated {
+		t.Fatal("logical threshold equal to excluded size must report truncation")
+	}
+	logicalAbove, err := a.LargestFiles(Query{Metric: MetricLogical, MinSizeBytes: 101, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logicalAbove.Truncated {
+		t.Fatal("logical threshold above excluded size must not report truncation")
+	}
+
+	// Allocated metric independently retains /allocated-big; /logical-mid
+	// (8192 allocated) is the max excluded candidate.
+	allocatedBoundary, err := a.LargestFiles(Query{Metric: MetricAllocated, MinSizeBytes: 8192, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(allocatedBoundary.Files); !reflect.DeepEqual(got, []string{"/allocated-big"}) {
+		t.Fatalf("allocated boundary paths = %v", got)
+	}
+	if !allocatedBoundary.Truncated {
+		t.Fatal("allocated threshold equal to excluded size must report truncation")
+	}
+	allocatedAbove, err := a.LargestFiles(Query{Metric: MetricAllocated, MinSizeBytes: 8193, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocatedAbove.Truncated {
+		t.Fatal("allocated threshold above excluded size must not report truncation")
+	}
+
+	result := a.Result()
+	if !result.CandidateTruncated || !result.AllocatedCandidateTruncated || result.CandidateCapacity != 1 {
+		t.Fatalf("result truncation/capacity = %+v", result)
+	}
+}
+
+func TestLargestFilesMetricOrderingAndValidation(t *testing.T) {
+	a, _ := New(Config{HardlinkCapacity: 10, TopFileCapacity: 10})
+	if err := a.AddEntries([]fsmeta.Entry{
+		regular("/a", 300, 4096, uniqueIdentity(1, 1)),
+		regular("/b", 200, 12288, uniqueIdentity(1, 2)),
+		regular("/c", 100, 8192, uniqueIdentity(1, 3)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	logical, err := a.LargestFiles(Query{MinSizeBytes: 0, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logical.Metric != DefaultMetric || DefaultMetric != MetricLogical {
+		t.Fatalf("default metric = %q / %q, want logical provisional", logical.Metric, DefaultMetric)
+	}
+	if got := paths(logical.Files); !reflect.DeepEqual(got, []string{"/a", "/b", "/c"}) {
+		t.Fatalf("logical order = %v", got)
+	}
+	allocated, err := a.LargestFiles(Query{Metric: MetricAllocated, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocated.Metric != MetricAllocated {
+		t.Fatalf("allocated metric = %q", allocated.Metric)
+	}
+	if got := paths(allocated.Files); !reflect.DeepEqual(got, []string{"/b", "/c", "/a"}) {
+		t.Fatalf("allocated order = %v", got)
+	}
+	if _, err := a.LargestFiles(Query{Metric: Metric("median"), Limit: 10}); !errors.Is(err, ErrInvalidMetric) {
+		t.Fatalf("invalid metric error = %v, want ErrInvalidMetric", err)
+	}
+}
+
+func TestLargestFilesAllocationUnavailableAndKnownZeroAreDistinct(t *testing.T) {
+	a, _ := New(Config{HardlinkCapacity: 10, TopFileCapacity: 10})
+	unavailable := fsmeta.Entry{
+		Path:                     "/unavailable",
+		Kind:                     fsmeta.EntryKindRegular,
+		Size:                     300,
+		AllocatedSize:            0,
+		AllocatedSizeUnavailable: true,
+		ModTime:                  42,
+		Identity:                 uniqueIdentity(1, 1),
+	}
+	knownZero := regular("/known-zero", 10, 0, uniqueIdentity(1, 2))
+	small := regular("/small", 5, 4096, uniqueIdentity(1, 3))
+	if err := a.AddEntries([]fsmeta.Entry{unavailable, knownZero, small}); err != nil {
+		t.Fatal(err)
+	}
+	res := a.Result()
+	if res.AllocatedSizeUnavailableFiles != 1 {
+		t.Fatalf("unavailable count = %d, want 1", res.AllocatedSizeUnavailableFiles)
+	}
+	if res.Aggregate.Sizes.AllocatedBytes != 4096 {
+		t.Fatalf("allocated aggregate = %d, want 4096", res.Aggregate.Sizes.AllocatedBytes)
+	}
+
+	logical, err := a.LargestFiles(Query{Metric: MetricLogical, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(logical.Files); !reflect.DeepEqual(got, []string{"/unavailable", "/known-zero", "/small"}) {
+		t.Fatalf("logical paths = %v", got)
+	}
+	if !logical.Files[0].AllocatedSizeUnavailable || logical.Files[0].AllocatedSizeBytes != 0 {
+		t.Fatalf("unavailable item lost availability marker: %+v", logical.Files[0])
+	}
+	if logical.Files[1].AllocatedSizeUnavailable {
+		t.Fatalf("known zero marked unavailable: %+v", logical.Files[1])
+	}
+
+	allocatedAll, err := a.LargestFiles(Query{Metric: MetricAllocated, MinSizeBytes: 0, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(allocatedAll.Files); !reflect.DeepEqual(got, []string{"/small", "/known-zero"}) {
+		t.Fatalf("allocated paths = %v, want unavailable excluded and known zero retained", got)
+	}
+	if allocatedAll.AllocatedSizeUnavailableFiles != 1 {
+		t.Fatalf("allocated unavailable count = %d, want 1", allocatedAll.AllocatedSizeUnavailableFiles)
+	}
+	if allocatedAll.Truncated {
+		t.Fatal("unavailable allocation must not be reported as capacity truncation")
+	}
+	allocatedPositive, err := a.LargestFiles(Query{Metric: MetricAllocated, MinSizeBytes: 1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(allocatedPositive.Files); !reflect.DeepEqual(got, []string{"/small"}) {
+		t.Fatalf("allocated positive paths = %v", got)
+	}
+
+	before := captureAnalyzerState(a)
+	invalid := unavailable
+	invalid.Path = "/invalid"
+	invalid.AllocatedSize = 1
+	if err := a.AddEntry(invalid); !errors.Is(err, ErrInvalidEntry) {
+		t.Fatalf("inconsistent unavailable entry error = %v, want ErrInvalidEntry", err)
+	}
+	if after := captureAnalyzerState(a); !reflect.DeepEqual(after, before) {
+		t.Fatalf("rejected entry mutated analyzer state")
+	}
+}
+
+func TestHardlinkDuplicatePathsRetainedAndCountedAttribution(t *testing.T) {
+	a, _ := New(Config{HardlinkCapacity: 10, TopFileCapacity: 10})
+	id := linkedIdentity(1, 77, 3)
+	if err := a.AddEntries([]fsmeta.Entry{
+		regular("/origin", 200, 8192, id),
+		regular("/duplicate-a", 200, 8192, id),
+		regular("/duplicate-b", 200, 8192, id),
+		regular("/unique", 100, 4096, uniqueIdentity(1, 78)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, metric := range []Metric{MetricLogical, MetricAllocated} {
+		res, err := a.LargestFiles(Query{Metric: metric, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Files) != 4 {
+			t.Fatalf("%s files = %d, want all 4 paths", metric, len(res.Files))
+		}
+		counted := 0
+		unmatched := 0
+		for _, f := range res.Files {
+			if f.Path == "/duplicate-a" || f.Path == "/duplicate-b" {
+				if f.CountedInTotals {
+					t.Fatalf("%s duplicate %s marked counted", metric, f.Path)
+				}
+				if !f.Linked || f.LinkCount != 3 {
+					t.Fatalf("%s duplicate metadata = %+v", metric, f)
+				}
+				unmatched++
+				continue
+			}
+			if !f.CountedInTotals {
+				t.Fatalf("%s non-duplicate %s not counted", metric, f.Path)
+			}
+			counted++
+		}
+		if counted != 2 || unmatched != 2 {
+			t.Fatalf("%s counted=%d unmatched=%d, want 2/2", metric, counted, unmatched)
+		}
+	}
+	if got := a.Result().Aggregate.Sizes.DeduplicatedLogicalBytes; got != 300 {
+		t.Fatalf("dedup logical = %d, want 300", got)
+	}
+	if got := a.Result().Aggregate.Sizes.DeduplicatedAllocatedBytes; got != 12288 {
+		t.Fatalf("dedup allocated = %d, want 12288", got)
+	}
+}
+
+func TestAnalyzerConcurrentAddAndQueryIsSafe(t *testing.T) {
+	a, err := New(Config{HardlinkCapacity: 1000, TopFileCapacity: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const writers = 4
+	const perWriter = 250
+	errCh := make(chan error, writers+4)
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(writer int) {
+			defer wg.Done()
+			for i := 0; i < perWriter; i++ {
+				n := writer*perWriter + i
+				err := a.AddEntry(regular(
+					fmt.Sprintf("/concurrent/%d/%d", writer, i),
+					int64(100+n),
+					int64(4096*(n%17)),
+					uniqueIdentity(1, uint64(10_000+n)),
+				))
+				if err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(w)
+	}
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, err := a.LargestFiles(Query{Metric: MetricLogical, Limit: 32}); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := a.LargestFiles(Query{Metric: MetricAllocated, Limit: 32}); err != nil {
+					errCh <- err
+					return
+				}
+				_ = a.Result()
+				_ = a.Aggregate()
+			}
+		}()
+	}
+
+	doneWriters := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneWriters)
+	}()
+	// Wait until the writer goroutines finish by polling aggregate file count.
+	for {
+		select {
+		case <-doneWriters:
+			close(stop)
+			select {
+			case err := <-errCh:
+				t.Fatalf("concurrent error: %v", err)
+			default:
+			}
+			goto checked
+		default:
+		}
+		if a.Aggregate().Files == writers*perWriter {
+			close(stop)
+			wg.Wait()
+			select {
+			case err := <-errCh:
+				t.Fatalf("concurrent error: %v", err)
+			default:
+			}
+			goto checked
+		}
+	}
+checked:
+	if got := a.Result().Aggregate.Files; got != writers*perWriter {
+		t.Fatalf("files = %d, want %d", got, writers*perWriter)
+	}
+}
+
+func TestLargeFixtureRetainsOnlyBoundedCandidatesPerMetric(t *testing.T) {
+	const (
+		totalEntries = 50_000
+		capacity     = 16
+	)
+	a, err := New(Config{HardlinkCapacity: 100, TopFileCapacity: capacity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := make([]fsmeta.Entry, 0, 128)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		if err := a.AddEntries(batch); err != nil {
+			t.Fatal(err)
+		}
+		batch = batch[:0]
+	}
+	for i := 0; i < totalEntries; i++ {
+		batch = append(batch, regular(
+			fmt.Sprintf("/large-fixture/%05d", i),
+			int64(i+1),
+			int64((totalEntries-i)*4096),
+			uniqueIdentity(1, uint64(i+1)),
+		))
+		if len(batch) == cap(batch) {
+			flush()
+		}
+	}
+	flush()
+
+	if got := a.Result().Aggregate.Files; got != totalEntries {
+		t.Fatalf("files = %d, want %d", got, totalEntries)
+	}
+	a.mu.RLock()
+	logicalLen := len(a.logicalCandidates.heap.files)
+	allocatedLen := len(a.allocatedCandidates.heap.files)
+	identities := len(a.identities)
+	a.mu.RUnlock()
+	if logicalLen != capacity || allocatedLen != capacity {
+		t.Fatalf("retained candidates logical=%d allocated=%d, want %d each", logicalLen, allocatedLen, capacity)
+	}
+	if identities != 0 {
+		t.Fatalf("retained identities = %d, want 0", identities)
+	}
+	logical, err := a.LargestFiles(Query{Metric: MetricLogical, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logical.Files) != capacity || !logical.Truncated || logical.MoreAvailable {
+		t.Fatalf("logical large fixture result = len:%d truncated:%v more:%v", len(logical.Files), logical.Truncated, logical.MoreAvailable)
+	}
+	if logical.Files[0].Path != fmt.Sprintf("/large-fixture/%05d", totalEntries-1) {
+		t.Fatalf("logical top = %q", logical.Files[0].Path)
+	}
+	allocated, err := a.LargestFiles(Query{Metric: MetricAllocated, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allocated.Files) != capacity || !allocated.Truncated {
+		t.Fatalf("allocated large fixture result = len:%d truncated:%v", len(allocated.Files), allocated.Truncated)
+	}
+	if allocated.Files[0].Path != "/large-fixture/00000" {
+		t.Fatalf("allocated top = %q", allocated.Files[0].Path)
+	}
+}
+
+func TestAnalyzerSealReleasesIdentitiesAndRejectsMutations(t *testing.T) {
+	a, err := New(Config{HardlinkCapacity: 100, TopFileCapacity: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := linkedIdentity(1, 501, 2)
+	if err := a.AddEntries([]fsmeta.Entry{
+		regular("/seal/a", 200, 4096, id),
+		regular("/seal/b", 200, 4096, id),
+		regular("/seal/c", 500, 8192, uniqueIdentity(1, 502)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.RLock()
+	beforeIdentities := len(a.identities)
+	a.mu.RUnlock()
+	if beforeIdentities != 1 {
+		t.Fatalf("identities before Seal = %d, want 1", beforeIdentities)
+	}
+	beforeResult := a.Result()
+	beforeLogical, err := a.LargestFiles(Query{Metric: MetricLogical, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeAllocated, err := a.LargestFiles(Query{Metric: MetricAllocated, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.Seal()
+	a.Seal() // idempotent
+
+	a.mu.RLock()
+	released := a.identities == nil
+	sealed := a.sealed
+	a.mu.RUnlock()
+	if !released || !sealed {
+		t.Fatalf("after Seal: identities nil=%v sealed=%v, want true/true", released, sealed)
+	}
+
+	if err := a.AddEntry(regular("/seal/late", 9999, 16384, uniqueIdentity(1, 503))); !errors.Is(err, ErrSealed) {
+		t.Fatalf("AddEntry after Seal error = %v, want ErrSealed", err)
+	}
+	if err := a.AddEntries([]fsmeta.Entry{regular("/seal/late2", 9999, 16384, uniqueIdentity(1, 504))}); !errors.Is(err, ErrSealed) {
+		t.Fatalf("AddEntries after Seal error = %v, want ErrSealed", err)
+	}
+	if got := a.Result(); !reflect.DeepEqual(got, beforeResult) {
+		t.Fatalf("Result changed after Seal: got %+v, want %+v", got, beforeResult)
+	}
+	afterLogical, err := a.LargestFiles(Query{Metric: MetricLogical, Limit: 10})
+	if err != nil || !reflect.DeepEqual(afterLogical, beforeLogical) {
+		t.Fatalf("logical query after Seal = (%+v, %v), want %+v", afterLogical, err, beforeLogical)
+	}
+	afterAllocated, err := a.LargestFiles(Query{Metric: MetricAllocated, Limit: 10})
+	if err != nil || !reflect.DeepEqual(afterAllocated, beforeAllocated) {
+		t.Fatalf("allocated query after Seal = (%+v, %v), want %+v", afterAllocated, err, beforeAllocated)
+	}
 }

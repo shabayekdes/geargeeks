@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/shabayekdes/geargeeks/internal/storage/fsmeta"
 	"github.com/shabayekdes/geargeeks/internal/storage/scanmodel"
@@ -21,7 +22,38 @@ var (
 	ErrOverflow        = errors.New("analyzer: arithmetic overflow")
 	ErrInvalidLimit    = errors.New("analyzer: invalid query limit")
 	ErrInvalidCursor   = errors.New("analyzer: invalid query cursor")
+	ErrInvalidMetric   = errors.New("analyzer: invalid query metric")
+	ErrSealed          = errors.New("analyzer: analyzer is sealed")
 )
+
+// Metric identifies the explicit size measure used to rank largest-file
+// queries. D-29 (default ranking measure) remains an open product decision;
+// the zero/empty Metric resolves to MetricLogical provisionally.
+type Metric string
+
+const (
+	MetricLogical   Metric = "logical"
+	MetricAllocated Metric = "allocated"
+)
+
+// DefaultMetric is the provisional ranking default until D-29 is approved.
+const DefaultMetric = MetricLogical
+
+// Valid reports whether m is a supported ranking metric.
+func (m Metric) Valid() bool {
+	return m == MetricLogical || m == MetricAllocated
+}
+
+// Resolve validates m, mapping the empty value to the provisional default.
+func (m Metric) Resolve() (Metric, error) {
+	if m == "" {
+		return DefaultMetric, nil
+	}
+	if !m.Valid() {
+		return "", ErrInvalidMetric
+	}
+	return m, nil
+}
 
 // Config contains caller-provided bounds. No production numeric limits are
 // assumed by this package.
@@ -41,20 +73,32 @@ type File struct {
 	Path               string
 	LogicalSizeBytes   uint64
 	AllocatedSizeBytes uint64
-	ModTime            int64
-	LinkCount          uint64
-	Linked             bool
+	// AllocatedSizeUnavailable distinguishes a missing allocated size from a
+	// measured zero.
+	AllocatedSizeUnavailable bool
+	ModTime                  int64
+	LinkCount                uint64
+	Linked                   bool
+	// CountedInTotals reports whether this path contributed to deduplicated
+	// totals. Duplicate hard-link paths are retained for display with this
+	// false while physical allocation is counted once.
+	CountedInTotals bool
 }
 
 // Result is the pure aggregation output.
 type Result struct {
-	Aggregate              scanmodel.Aggregate
-	HardlinkSavingsLogical uint64
-	CandidateTruncated     bool
+	Aggregate                     scanmodel.Aggregate
+	HardlinkSavingsLogical        uint64
+	CandidateTruncated            bool
+	AllocatedCandidateTruncated   bool
+	CandidateCapacity             int
+	AllocatedSizeUnavailableFiles uint64
 }
 
 // Query selects a bounded page from the retained largest-file candidates.
+// Metric is explicit; empty resolves provisionally to MetricLogical.
 type Query struct {
+	Metric       Metric
 	MinSizeBytes uint64
 	Cursor       string
 	Limit        int
@@ -62,12 +106,15 @@ type Query struct {
 
 // LargestFilesResult reports a deterministic page. MoreAvailable and
 // NextCursor refer to retained candidates; Truncated reports that at least one
-// omitted candidate also meets MinSizeBytes.
+// omitted candidate also meets MinSizeBytes for the selected metric.
 type LargestFilesResult struct {
-	Files         []File
-	NextCursor    string
-	MoreAvailable bool
-	Truncated     bool
+	Files                         []File
+	NextCursor                    string
+	MoreAvailable                 bool
+	Truncated                     bool
+	Metric                        Metric
+	CandidateCapacity             int
+	AllocatedSizeUnavailableFiles uint64
 }
 
 type identityKey struct {
@@ -75,17 +122,26 @@ type identityKey struct {
 	fileID   uint64
 }
 
-// Analyzer is a pure streaming aggregator. It is not safe for concurrent use;
-// the scan coordinator owns serialization.
+type candidateSet struct {
+	metric          Metric
+	heap            candidateHeap
+	truncated       bool
+	maxExcludedSize uint64
+	maxExcludedSet  bool
+}
+
+// Analyzer is a pure streaming aggregator. Its exported methods are safe for
+// concurrent use so live queries may run while scan workers append entries.
 type Analyzer struct {
-	hardlinkCapacity   int
-	topFileCapacity    int
-	identities         map[identityKey]struct{}
-	aggregate          scanmodel.Aggregate
-	candidates         candidateHeap
-	candidateTruncated bool
-	maxExcludedSize    uint64
-	maxExcludedSet     bool
+	mu                        sync.RWMutex
+	sealed                    bool
+	hardlinkCapacity          int
+	topFileCapacity           int
+	identities                map[identityKey]struct{}
+	aggregate                 scanmodel.Aggregate
+	logicalCandidates         candidateSet
+	allocatedCandidates       candidateSet
+	allocatedUnavailableFiles uint64
 }
 
 // New creates an analyzer with caller-provided capacities.
@@ -97,6 +153,14 @@ func New(cfg Config) (*Analyzer, error) {
 		hardlinkCapacity: cfg.HardlinkCapacity,
 		topFileCapacity:  cfg.TopFileCapacity,
 		identities:       make(map[identityKey]struct{}),
+		logicalCandidates: candidateSet{
+			metric: MetricLogical,
+			heap:   candidateHeap{metric: MetricLogical},
+		},
+		allocatedCandidates: candidateSet{
+			metric: MetricAllocated,
+			heap:   candidateHeap{metric: MetricAllocated},
+		},
 		aggregate: scanmodel.Aggregate{
 			DedupState: scanmodel.DedupExact,
 		},
@@ -106,8 +170,10 @@ func New(cfg Config) (*Analyzer, error) {
 // AddEntries adds entries in order. An error leaves the failing entry
 // unapplied; earlier entries remain applied.
 func (a *Analyzer) AddEntries(entries []fsmeta.Entry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	for _, entry := range entries {
-		if err := a.AddEntry(entry); err != nil {
+		if err := a.addEntryLocked(entry); err != nil {
 			return err
 		}
 	}
@@ -117,6 +183,25 @@ func (a *Analyzer) AddEntries(entries []fsmeta.Entry) error {
 // AddEntry validates and aggregates one metadata entry. It performs all checks
 // before committing, so a rejected entry does not partially mutate state.
 func (a *Analyzer) AddEntry(entry fsmeta.Entry) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.addEntryLocked(entry)
+}
+
+// Seal marks the analyzer immutable after scan completion and releases the
+// temporary hardlink identity index so retained completed scans only keep the
+// bounded candidate heaps and aggregate totals in memory. It is idempotent.
+func (a *Analyzer) Seal() {
+	a.mu.Lock()
+	a.sealed = true
+	a.identities = nil
+	a.mu.Unlock()
+}
+
+func (a *Analyzer) addEntryLocked(entry fsmeta.Entry) error {
+	if a.sealed {
+		return ErrSealed
+	}
 	if !entry.Kind.Valid() {
 		return ErrInvalidEntry
 	}
@@ -139,6 +224,9 @@ func (a *Analyzer) AddEntry(entry fsmeta.Entry) error {
 	if entry.Size < 0 || entry.AllocatedSize < 0 {
 		return ErrInvalidEntry
 	}
+	if entry.AllocatedSizeUnavailable && entry.AllocatedSize != 0 {
+		return ErrInvalidEntry
+	}
 	if !entry.Identity.Availability.Valid() {
 		return ErrInvalidEntry
 	}
@@ -154,6 +242,13 @@ func (a *Analyzer) AddEntry(entry fsmeta.Entry) error {
 	allocated, err := addBytes(a.aggregate.Sizes.AllocatedBytes, entry.AllocatedSize)
 	if err != nil {
 		return err
+	}
+	unavailableFiles := a.allocatedUnavailableFiles
+	if entry.AllocatedSizeUnavailable {
+		unavailableFiles, err = increment(unavailableFiles)
+		if err != nil {
+			return err
+		}
 	}
 
 	dedupState := a.aggregate.DedupState
@@ -207,36 +302,49 @@ func (a *Analyzer) AddEntry(entry fsmeta.Entry) error {
 	a.aggregate.Sizes.DeduplicatedLogicalBytes = dedupLogical
 	a.aggregate.Sizes.DeduplicatedAllocatedBytes = dedupAllocated
 	a.aggregate.DedupState = dedupState
+	a.allocatedUnavailableFiles = unavailableFiles
 	if insertIdentity {
 		a.identities[insertKey] = struct{}{}
 	}
-	a.addCandidate(fileFromEntry(entry))
+	a.addCandidate(fileFromEntry(entry, countInDedup))
 	return nil
 }
 
 // Aggregate returns the current authoritative aggregate without duplicating
 // state. It lets *Analyzer satisfy scan.AggregateSink directly.
 func (a *Analyzer) Aggregate() scanmodel.Aggregate {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	return a.aggregate
 }
 
 // Result returns the current aggregate value.
 func (a *Analyzer) Result() Result {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	agg := a.aggregate
 	savings := uint64(0)
 	if agg.Sizes.LogicalBytes >= agg.Sizes.DeduplicatedLogicalBytes {
 		savings = agg.Sizes.LogicalBytes - agg.Sizes.DeduplicatedLogicalBytes
 	}
 	return Result{
-		Aggregate:              agg,
-		HardlinkSavingsLogical: savings,
-		CandidateTruncated:     a.candidateTruncated,
+		Aggregate:                     agg,
+		HardlinkSavingsLogical:        savings,
+		CandidateTruncated:            a.logicalCandidates.truncated,
+		AllocatedCandidateTruncated:   a.allocatedCandidates.truncated,
+		CandidateCapacity:             a.topFileCapacity,
+		AllocatedSizeUnavailableFiles: a.allocatedUnavailableFiles,
 	}
 }
 
 // LargestFiles returns a deterministic, bounded page of retained candidates.
-// Ordering is logical size descending, then path ascending.
+// Ordering is the selected metric size descending, then path ascending, with
+// deterministic tie-breakers.
 func (a *Analyzer) LargestFiles(query Query) (LargestFilesResult, error) {
+	metric, err := query.Metric.Resolve()
+	if err != nil {
+		return LargestFilesResult{}, err
+	}
 	if query.Limit <= 0 || query.Limit > MaxQueryLimit {
 		return LargestFilesResult{}, ErrInvalidLimit
 	}
@@ -245,14 +353,24 @@ func (a *Analyzer) LargestFiles(query Query) (LargestFilesResult, error) {
 		return LargestFilesResult{}, err
 	}
 
-	matches := make([]File, 0, len(a.candidates))
-	for _, f := range a.candidates {
-		if f.LogicalSizeBytes >= query.MinSizeBytes {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	var set *candidateSet
+	if metric == MetricAllocated {
+		set = &a.allocatedCandidates
+	} else {
+		set = &a.logicalCandidates
+	}
+
+	matches := make([]File, 0, len(set.heap.files))
+	for _, f := range set.heap.files {
+		if metricSize(metric, f) >= query.MinSizeBytes {
 			matches = append(matches, f)
 		}
 	}
 	sort.Slice(matches, func(i, j int) bool {
-		return compareFiles(matches[i], matches[j]) < 0
+		return compareFilesForMetric(metric, matches[i], matches[j]) < 0
 	})
 	if offset > len(matches) {
 		return LargestFilesResult{}, ErrInvalidCursor
@@ -269,10 +387,13 @@ func (a *Analyzer) LargestFiles(query Query) (LargestFilesResult, error) {
 		next = "v1:" + strconv.Itoa(end)
 	}
 	return LargestFilesResult{
-		Files:         files,
-		NextCursor:    next,
-		MoreAvailable: more,
-		Truncated:     a.maxExcludedSet && a.maxExcludedSize >= query.MinSizeBytes,
+		Files:                         files,
+		NextCursor:                    next,
+		MoreAvailable:                 more,
+		Truncated:                     set.maxExcludedSet && set.maxExcludedSize >= query.MinSizeBytes,
+		Metric:                        metric,
+		CandidateCapacity:             a.topFileCapacity,
+		AllocatedSizeUnavailableFiles: a.allocatedUnavailableFiles,
 	}, nil
 }
 
@@ -299,48 +420,67 @@ func parseCursor(cursor string) (int, error) {
 	return n, nil
 }
 
-func fileFromEntry(entry fsmeta.Entry) File {
+func fileFromEntry(entry fsmeta.Entry, countedInTotals bool) File {
 	links := uint64(0)
 	if entry.Identity.HasLinkCount() {
 		links = entry.Identity.Links
 	}
 	return File{
-		Path:               entry.Path,
-		LogicalSizeBytes:   uint64(entry.Size),
-		AllocatedSizeBytes: uint64(entry.AllocatedSize),
-		ModTime:            entry.ModTime,
-		LinkCount:          links,
-		Linked:             links > 1,
+		Path:                     entry.Path,
+		LogicalSizeBytes:         uint64(entry.Size),
+		AllocatedSizeBytes:       uint64(entry.AllocatedSize),
+		AllocatedSizeUnavailable: entry.AllocatedSizeUnavailable,
+		ModTime:                  entry.ModTime,
+		LinkCount:                links,
+		Linked:                   links > 1,
+		CountedInTotals:          countedInTotals,
 	}
 }
 
 func (a *Analyzer) addCandidate(f File) {
-	if a.topFileCapacity == 0 {
-		a.candidateTruncated = true
-		a.recordExcluded(f.LogicalSizeBytes)
-		return
+	a.addCandidateTo(&a.logicalCandidates, f)
+	if !f.AllocatedSizeUnavailable {
+		a.addCandidateTo(&a.allocatedCandidates, f)
 	}
-	if len(a.candidates) < a.topFileCapacity {
-		heap.Push(&a.candidates, f)
-		return
-	}
-	worst := a.candidates[0]
-	if compareFiles(f, worst) < 0 {
-		a.candidates[0] = f
-		heap.Fix(&a.candidates, 0)
-		a.candidateTruncated = true
-		a.recordExcluded(worst.LogicalSizeBytes)
-		return
-	}
-	a.candidateTruncated = true
-	a.recordExcluded(f.LogicalSizeBytes)
 }
 
-func (a *Analyzer) recordExcluded(size uint64) {
-	if !a.maxExcludedSet || size > a.maxExcludedSize {
-		a.maxExcludedSize = size
-		a.maxExcludedSet = true
+func (a *Analyzer) addCandidateTo(set *candidateSet, f File) {
+	metric := set.metric
+	set.heap.metric = metric
+	size := metricSize(metric, f)
+	if a.topFileCapacity == 0 {
+		set.truncated = true
+		set.recordExcluded(size)
+		return
 	}
+	if len(set.heap.files) < a.topFileCapacity {
+		heap.Push(&set.heap, f)
+		return
+	}
+	worst := set.heap.files[0]
+	if compareFilesForMetric(metric, f, worst) < 0 {
+		set.heap.files[0] = f
+		heap.Fix(&set.heap, 0)
+		set.truncated = true
+		set.recordExcluded(metricSize(metric, worst))
+		return
+	}
+	set.truncated = true
+	set.recordExcluded(size)
+}
+
+func (s *candidateSet) recordExcluded(size uint64) {
+	if !s.maxExcludedSet || size > s.maxExcludedSize {
+		s.maxExcludedSize = size
+		s.maxExcludedSet = true
+	}
+}
+
+func metricSize(metric Metric, f File) uint64 {
+	if metric == MetricAllocated {
+		return f.AllocatedSizeBytes
+	}
+	return f.LogicalSizeBytes
 }
 
 func addBytes(total uint64, delta int64) (uint64, error) {
@@ -383,26 +523,60 @@ func dedupSeverity(state scanmodel.DedupState) int {
 	}
 }
 
-// compareFiles returns -1 when a precedes b in deterministic output order,
-// +1 when a follows b, and 0 when their retained ordering keys are equal.
+// compareFiles returns -1 when a precedes b in deterministic logical-metric
+// output order, +1 when a follows b, and 0 when their retained ordering keys
+// are equal.
 func compareFiles(a, b File) int {
-	if a.LogicalSizeBytes != b.LogicalSizeBytes {
-		if a.LogicalSizeBytes > b.LogicalSizeBytes {
-			return -1
+	return compareFilesForMetric(MetricLogical, a, b)
+}
+
+// compareFilesForMetric returns -1 when a precedes b for metric, +1 when a
+// follows b, and 0 when their retained ordering keys are equal.
+func compareFilesForMetric(metric Metric, a, b File) int {
+	if metric == MetricAllocated {
+		if a.AllocatedSizeBytes != b.AllocatedSizeBytes {
+			if a.AllocatedSizeBytes > b.AllocatedSizeBytes {
+				return -1
+			}
+			return 1
 		}
-		return 1
-	}
-	if a.Path != b.Path {
-		if a.Path < b.Path {
-			return -1
+		if a.Path != b.Path {
+			if a.Path < b.Path {
+				return -1
+			}
+			return 1
 		}
-		return 1
-	}
-	if a.AllocatedSizeBytes != b.AllocatedSizeBytes {
-		if a.AllocatedSizeBytes > b.AllocatedSizeBytes {
-			return -1
+		if a.LogicalSizeBytes != b.LogicalSizeBytes {
+			if a.LogicalSizeBytes > b.LogicalSizeBytes {
+				return -1
+			}
+			return 1
 		}
-		return 1
+	} else {
+		if a.LogicalSizeBytes != b.LogicalSizeBytes {
+			if a.LogicalSizeBytes > b.LogicalSizeBytes {
+				return -1
+			}
+			return 1
+		}
+		if a.Path != b.Path {
+			if a.Path < b.Path {
+				return -1
+			}
+			return 1
+		}
+		if a.AllocatedSizeUnavailable != b.AllocatedSizeUnavailable {
+			if !a.AllocatedSizeUnavailable {
+				return -1
+			}
+			return 1
+		}
+		if a.AllocatedSizeBytes != b.AllocatedSizeBytes {
+			if a.AllocatedSizeBytes > b.AllocatedSizeBytes {
+				return -1
+			}
+			return 1
+		}
 	}
 	if a.ModTime != b.ModTime {
 		if a.ModTime > b.ModTime {
@@ -422,26 +596,35 @@ func compareFiles(a, b File) int {
 		}
 		return 1
 	}
+	if a.CountedInTotals != b.CountedInTotals {
+		if a.CountedInTotals {
+			return -1
+		}
+		return 1
+	}
 	return 0
 }
 
-type candidateHeap []File
+type candidateHeap struct {
+	metric Metric
+	files  []File
+}
 
-func (h candidateHeap) Len() int { return len(h) }
+func (h candidateHeap) Len() int { return len(h.files) }
 
 // Less orders the worst candidate at the root so root is replaced first.
 func (h candidateHeap) Less(i, j int) bool {
-	return compareFiles(h[i], h[j]) > 0
+	return compareFilesForMetric(h.metric, h.files[i], h.files[j]) > 0
 }
 
-func (h candidateHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h candidateHeap) Swap(i, j int) { h.files[i], h.files[j] = h.files[j], h.files[i] }
 
-func (h *candidateHeap) Push(x any) { *h = append(*h, x.(File)) }
+func (h *candidateHeap) Push(x any) { h.files = append(h.files, x.(File)) }
 
 func (h *candidateHeap) Pop() any {
-	old := *h
+	old := h.files
 	n := len(old)
 	item := old[n-1]
-	*h = old[:n-1]
+	h.files = old[:n-1]
 	return item
 }

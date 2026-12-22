@@ -63,22 +63,31 @@ export interface LargestFileItem {
     "Path": string;
     "LogicalSizeBytes": number;
     "AllocatedSizeBytes": number;
+    "AllocatedSizeAvailable": boolean;
     "ModTime": string;
     "LinkCount": number;
     "Linked": boolean;
+    "CountedInTotals": boolean;
 }
 
 export interface LargestFilesQuery {
+    "Metric": string;
     "MinSizeBytes": number;
     "Cursor": string;
     "Limit": number;
 }
 
 export interface LargestFilesResult {
+    "ScanID": string;
+    "Status": string;
+    "Partial": boolean;
+    "Metric": string;
     "Files": LargestFileItem[] | null;
     "NextCursor": string;
     "MoreAvailable": boolean;
     "Truncated": boolean;
+    "CandidateCapacity": number;
+    "AllocatedSizeUnavailableFiles": number;
 }
 
 export interface HistoryRecord {

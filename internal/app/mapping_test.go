@@ -151,10 +151,42 @@ func TestMappingRejectsValuesAboveJavaScriptSafeInteger(t *testing.T) {
 			},
 		},
 		{
+			name: "largest file allocated size",
+			build: func() (any, error) {
+				return MapLargestFiles(analyzer.LargestFilesResult{
+					Files: []analyzer.File{{Path: "/big", AllocatedSizeBytes: unsafe}},
+				})
+			},
+		},
+		{
 			name: "largest file link count",
 			build: func() (any, error) {
 				return MapLargestFiles(analyzer.LargestFilesResult{
 					Files: []analyzer.File{{Path: "/big", LinkCount: unsafe}},
+				})
+			},
+		},
+		{
+			name: "largest files unavailable count",
+			build: func() (any, error) {
+				return MapLargestFiles(analyzer.LargestFilesResult{
+					AllocatedSizeUnavailableFiles: unsafe,
+				})
+			},
+		},
+		{
+			name: "largest files negative candidate capacity",
+			build: func() (any, error) {
+				return MapLargestFiles(analyzer.LargestFilesResult{
+					CandidateCapacity: -1,
+				})
+			},
+		},
+		{
+			name: "largest files candidate capacity above safe integer",
+			build: func() (any, error) {
+				return MapLargestFiles(analyzer.LargestFilesResult{
+					CandidateCapacity: int(unsafe),
 				})
 			},
 		},
@@ -229,6 +261,7 @@ func TestMapEvents(t *testing.T) {
 func TestMapLargestFiles(t *testing.T) {
 	mod := time.Date(2026, 12, 21, 10, 11, 12, 123456789, time.UTC)
 	result, err := MapLargestFiles(analyzer.LargestFilesResult{
+		Metric: analyzer.MetricAllocated,
 		Files: []analyzer.File{
 			{
 				Path:               "/big",
@@ -237,24 +270,38 @@ func TestMapLargestFiles(t *testing.T) {
 				ModTime:            mod.UnixNano(),
 				LinkCount:          2,
 				Linked:             true,
+				CountedInTotals:    true,
+			},
+			{
+				Path:                     "/unavailable",
+				LogicalSizeBytes:         100,
+				AllocatedSizeUnavailable: true,
 			},
 		},
-		NextCursor:    "v1:1",
-		MoreAvailable: true,
-		Truncated:     true,
+		NextCursor:                    "v1:1",
+		MoreAvailable:                 true,
+		Truncated:                     true,
+		CandidateCapacity:             100,
+		AllocatedSizeUnavailableFiles: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Files) != 1 {
+	if len(result.Files) != 2 {
 		t.Fatalf("files = %+v", result.Files)
 	}
 	got := result.Files[0]
 	if got.Path != "/big" || got.LogicalSizeBytes != 900 || got.AllocatedSizeBytes != 4096 ||
-		got.ModTime != "2026-12-21T10:11:12.123456789Z" || got.LinkCount != 2 || !got.Linked {
+		got.ModTime != "2026-12-21T10:11:12.123456789Z" || got.LinkCount != 2 || !got.Linked ||
+		!got.AllocatedSizeAvailable || !got.CountedInTotals {
 		t.Fatalf("file mapping = %+v", got)
 	}
-	if result.NextCursor != "v1:1" || !result.MoreAvailable || !result.Truncated {
+	unavailable := result.Files[1]
+	if unavailable.AllocatedSizeAvailable || unavailable.CountedInTotals {
+		t.Fatalf("unavailable file mapping = %+v", unavailable)
+	}
+	if result.NextCursor != "v1:1" || !result.MoreAvailable || !result.Truncated ||
+		result.Metric != "allocated" || result.CandidateCapacity != 100 || result.AllocatedSizeUnavailableFiles != 1 {
 		t.Fatalf("result flags = %+v", result)
 	}
 

@@ -1,27 +1,32 @@
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { AppHeader } from "./components/AppHeader";
 import { ErrorDiagnosticsPanel } from "./components/ErrorDiagnosticsPanel";
+import { LargestFilesSection } from "./components/LargestFilesSection";
 import { ScanControlBar } from "./components/ScanControlBar";
 import { ScanMetricsGrid } from "./components/ScanMetricsGrid";
 import { ScanStatusBanner } from "./components/ScanStatusBanner";
 import { VolumeOverviewSection } from "./components/VolumeOverviewSection";
+import { useLargestFiles } from "./largestFiles/useLargestFiles";
 import { useScanSession } from "./scan/useScanSession";
 import { useVolumes } from "./volumes/useVolumes";
 
 export default function App() {
   const session = useScanSession();
   const volumes = useVolumes();
+  const largestFiles = useLargestFiles(session.snapshot.ScanID, session.snapshot.Status);
 
   const hasVolumeError = Boolean(volumes.error);
   const hasScanError = Boolean(session.actionError);
+  const hasLargestFilesError = Boolean(largestFiles.error);
   const dismissVolumeError = volumes.dismissError;
   const dismissScanError = session.dismissError;
+  const dismissLargestFilesError = largestFiles.dismissError;
 
   // Coordinate window-level Escape dismissal so pressing Escape dismisses one
   // alert at a time (focused alert first, otherwise top-down deterministic order)
-  // rather than clearing both volume and scan alerts simultaneously.
-  useEffect(() => {
-    if (!hasVolumeError && !hasScanError) {
+  // rather than clearing multiple alerts simultaneously.
+  useLayoutEffect(() => {
+    if (!hasVolumeError && !hasScanError && !hasLargestFilesError) {
       return;
     }
     function handleWindowKeyDown(event: KeyboardEvent) {
@@ -37,19 +42,38 @@ export default function App() {
         dismissScanError();
         return;
       }
+      if (
+        hasLargestFilesError &&
+        activeEl instanceof Element &&
+        activeEl.closest(".largest-files-alert")
+      ) {
+        dismissLargestFilesError();
+        return;
+      }
       if (hasVolumeError) {
         dismissVolumeError();
         return;
       }
       if (hasScanError) {
         dismissScanError();
+        return;
+      }
+      if (hasLargestFilesError) {
+        dismissLargestFilesError();
       }
     }
     window.addEventListener("keydown", handleWindowKeyDown);
     return () => {
       window.removeEventListener("keydown", handleWindowKeyDown);
     };
-  }, [hasVolumeError, hasScanError, dismissVolumeError, dismissScanError]);
+  }, [
+    hasVolumeError,
+    hasScanError,
+    hasLargestFilesError,
+    dismissVolumeError,
+    dismissScanError,
+    dismissLargestFilesError,
+  ]);
 
   function handleSelectVolume(mountPoint: string) {
     session.setRootPath(mountPoint);
@@ -110,6 +134,26 @@ export default function App() {
         />
 
         <ScanMetricsGrid snapshot={session.snapshot} />
+
+        <LargestFilesSection
+          scanID={session.snapshot.ScanID}
+          scanStatus={session.snapshot.Status}
+          metric={largestFiles.metric}
+          minSizeBytes={largestFiles.minSizeBytes}
+          appliedMinSizeBytes={largestFiles.appliedMinSizeBytes}
+          files={largestFiles.files}
+          meta={largestFiles.meta}
+          loading={largestFiles.loading}
+          loadingMore={largestFiles.loadingMore}
+          hasLoaded={largestFiles.hasLoaded}
+          canLoadMore={largestFiles.canLoadMore}
+          error={largestFiles.error}
+          onMetricChange={largestFiles.setMetric}
+          onMinSizeChange={largestFiles.setMinSizeBytes}
+          onReload={() => void largestFiles.loadFirstPage()}
+          onLoadMore={() => void largestFiles.loadMore()}
+          onDismissError={largestFiles.dismissError}
+        />
 
         <ErrorDiagnosticsPanel
           errors={session.snapshot.Errors}

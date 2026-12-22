@@ -120,9 +120,13 @@ type Entry struct {
 	Kind          EntryKind
 	Size          int64
 	AllocatedSize int64
-	ModTime       int64 // Unix nanoseconds UTC
-	Identity      FileIdentity
-	Mount         MountIdentity
+	// AllocatedSizeUnavailable is true when the platform could not provide
+	// trustworthy allocated-block metadata for a regular file. In that case
+	// AllocatedSize is zero but must not be treated as a measured zero.
+	AllocatedSizeUnavailable bool
+	ModTime                  int64 // Unix nanoseconds UTC
+	Identity                 FileIdentity
+	Mount                    MountIdentity
 }
 
 // RootRequest identifies a caller-supplied scan root path to be validated and

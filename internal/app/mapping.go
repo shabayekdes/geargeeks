@@ -97,20 +97,34 @@ func MapLargestFiles(result analyzer.LargestFilesResult) (contracts.LargestFiles
 			return contracts.LargestFilesResult{}, err
 		}
 	}
+	if err := checkSafe("AllocatedSizeUnavailableFiles", result.AllocatedSizeUnavailableFiles); err != nil {
+		return contracts.LargestFilesResult{}, err
+	}
+	if result.CandidateCapacity < 0 {
+		return contracts.LargestFilesResult{}, ErrUnsafeInteger
+	}
+	if err := checkSafe("CandidateCapacity", uint64(result.CandidateCapacity)); err != nil {
+		return contracts.LargestFilesResult{}, err
+	}
 	dto := contracts.LargestFilesResult{
-		Files:         make([]contracts.LargestFileItem, 0, len(result.Files)),
-		NextCursor:    result.NextCursor,
-		MoreAvailable: result.MoreAvailable,
-		Truncated:     result.Truncated,
+		Metric:                        string(result.Metric),
+		Files:                         make([]contracts.LargestFileItem, 0, len(result.Files)),
+		NextCursor:                    result.NextCursor,
+		MoreAvailable:                 result.MoreAvailable,
+		Truncated:                     result.Truncated,
+		CandidateCapacity:             result.CandidateCapacity,
+		AllocatedSizeUnavailableFiles: result.AllocatedSizeUnavailableFiles,
 	}
 	for _, file := range result.Files {
 		dto.Files = append(dto.Files, contracts.LargestFileItem{
-			Path:               file.Path,
-			LogicalSizeBytes:   file.LogicalSizeBytes,
-			AllocatedSizeBytes: file.AllocatedSizeBytes,
-			ModTime:            time.Unix(0, file.ModTime).UTC().Format(time.RFC3339Nano),
-			LinkCount:          file.LinkCount,
-			Linked:             file.Linked,
+			Path:                   file.Path,
+			LogicalSizeBytes:       file.LogicalSizeBytes,
+			AllocatedSizeBytes:     file.AllocatedSizeBytes,
+			AllocatedSizeAvailable: !file.AllocatedSizeUnavailable,
+			ModTime:                time.Unix(0, file.ModTime).UTC().Format(time.RFC3339Nano),
+			LinkCount:              file.LinkCount,
+			Linked:                 file.Linked,
+			CountedInTotals:        file.CountedInTotals,
 		})
 	}
 	return dto, nil

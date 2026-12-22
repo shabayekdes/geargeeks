@@ -82,28 +82,42 @@ type ScanTerminalEvent struct {
 }
 
 // LargestFileItem is one live largest-file entry. Path is local-only.
+// CountedInTotals is false for a duplicate hard-link path retained for
+// display while its physical allocation is counted once.
 type LargestFileItem struct {
-	Path               string
-	LogicalSizeBytes   uint64
-	AllocatedSizeBytes uint64
-	ModTime            string
-	LinkCount          uint64
-	Linked             bool
+	Path                   string
+	LogicalSizeBytes       uint64
+	AllocatedSizeBytes     uint64
+	AllocatedSizeAvailable bool
+	ModTime                string
+	LinkCount              uint64
+	Linked                 bool
+	CountedInTotals        bool
 }
 
 // LargestFilesQuery selects a bounded page of retained candidate files.
+// Metric is "logical" or "allocated"; empty provisionally resolves to logical
+// pending D-29.
 type LargestFilesQuery struct {
+	Metric       string
 	MinSizeBytes uint64
 	Cursor       string
 	Limit        int
 }
 
-// LargestFilesResult reports a page plus explicit truncation state.
+// LargestFilesResult reports a page plus explicit scan-session, metric, cap,
+// availability, and truncation state.
 type LargestFilesResult struct {
-	Files         []LargestFileItem
-	NextCursor    string
-	MoreAvailable bool
-	Truncated     bool
+	ScanID                        string
+	Status                        string
+	Partial                       bool
+	Metric                        string
+	Files                         []LargestFileItem
+	NextCursor                    string
+	MoreAvailable                 bool
+	Truncated                     bool
+	CandidateCapacity             int
+	AllocatedSizeUnavailableFiles uint64
 }
 
 // HistoryRecord is the separate redacted history DTO matching the exact
