@@ -24,6 +24,11 @@ const (
 	defaultHardlinkCapacity    = 100_000
 	defaultTopFileCapacity     = 100
 	defaultProgressInterval    = 50 * time.Millisecond
+
+	// defaultRetainedSnapshots bounds the ephemeral in-memory completed
+	// snapshot cache (FIFO eviction). Completed snapshots are never persisted
+	// to disk or SQLite; once evicted, lookups return scan.ErrScanNotFound.
+	defaultRetainedSnapshots = 16
 )
 
 var (
@@ -34,10 +39,16 @@ var (
 	// ErrShuttingDown indicates the desktop application is shutting down and no
 	// new scans may be started.
 	ErrShuttingDown = errors.New("app: scan service is shutting down")
+
+	// ErrTerminalEventDelivery reports that the configured desktop event
+	// emitter cancelled delivery of the terminal scan event.
+	ErrTerminalEventDelivery = errors.New("app: terminal event delivery cancelled")
 )
 
 // EventEmitter is the narrow event dispatch port satisfied structurally by
 // Wails v3's application EventManager without importing Wails into internal/app.
+// Following Wails v3 EventManager.Emit semantics, the bool return reports
+// whether event delivery was cancelled (false = delivered/not cancelled).
 type EventEmitter interface {
 	Emit(name string, data ...any) bool
 }
@@ -63,23 +74,39 @@ type runScanFunc func(
 	onEntries func([]fsmeta.Entry) error,
 ) (scan.RunResult, error)
 
+// scanExecutionOutcome records the consistent terminal snapshot and explicit
+// execution/delivery diagnostics for one completed scan run in memory.
+type scanExecutionOutcome struct {
+	ScanID            string
+	Snapshot          scanmodel.Snapshot
+	RunErr            error
+	FlushErr          error
+	MapErr            error
+	TerminalCommitted bool
+	Result            scan.RunResult
+}
+
 type scanRuntime struct {
 	manager          *scan.Manager
 	runFn            runScanFunc
 	progressInterval time.Duration
+	retainedLimit    int
 	nowFn            func() time.Time
 
 	emitMu  sync.RWMutex
 	emitter EventEmitter
 
-	mu           sync.Mutex
-	shuttingDown bool
-	nextID       uint64
-	activeScanID string
-	activeCancel context.CancelFunc
-	activeDone   chan struct{}
-	latest       *contracts.ScanSnapshot
-	lastResult   *scan.RunResult
+	mu             sync.Mutex
+	shuttingDown   bool
+	nextID         uint64
+	activeScanID   string
+	activeCancel   context.CancelFunc
+	activeDone     chan struct{}
+	completedOrder []string
+	completed      map[string]contracts.ScanSnapshot
+	outcomes       map[string]scanExecutionOutcome
+	lastResult     *scan.RunResult
+	lastOutcome    *scanExecutionOutcome
 }
 
 // NewScanAppWithSource constructs the production composition root for any
@@ -92,7 +119,10 @@ func NewScanAppWithSource[R scan.Handle, W scan.Handle](source scan.MetadataSour
 	rt := &scanRuntime{
 		manager:          scan.NewManager(),
 		progressInterval: defaultProgressInterval,
+		retainedLimit:    defaultRetainedSnapshots,
 		nowFn:            time.Now,
+		completed:        make(map[string]contracts.ScanSnapshot, defaultRetainedSnapshots),
+		outcomes:         make(map[string]scanExecutionOutcome, defaultRetainedSnapshots),
 		runFn: func(
 			ctx context.Context,
 			coord *scan.Coordinator,
@@ -181,19 +211,30 @@ func (s *ScanService) StartScan(rootPath string) (contracts.ScanSnapshot, error)
 func (s *ScanService) GetScanStatus(scanID string) (contracts.ScanSnapshot, error) {
 	rt := s.rt
 	if scanID != "" {
-		snap, err := rt.manager.Snapshot(scanID)
-		if err != nil {
+		if snap, err := rt.manager.Snapshot(scanID); err == nil {
+			return MapScanSnapshot(snap)
+		} else if !errors.Is(err, scan.ErrScanNotFound) {
 			return contracts.ScanSnapshot{}, err
 		}
-		return MapScanSnapshot(snap)
+
+		rt.mu.Lock()
+		retained, ok := rt.completed[scanID]
+		rt.mu.Unlock()
+		if !ok {
+			return contracts.ScanSnapshot{}, scan.ErrScanNotFound
+		}
+		return cloneContractSnapshot(retained), nil
 	}
 
 	rt.mu.Lock()
 	activeID := rt.activeScanID
 	var latestCopy *contracts.ScanSnapshot
-	if rt.latest != nil {
-		cp := cloneContractSnapshot(*rt.latest)
-		latestCopy = &cp
+	if len(rt.completedOrder) > 0 {
+		newestID := rt.completedOrder[len(rt.completedOrder)-1]
+		if snap, ok := rt.completed[newestID]; ok {
+			cp := cloneContractSnapshot(snap)
+			latestCopy = &cp
+		}
 	}
 	rt.mu.Unlock()
 
@@ -301,52 +342,138 @@ func (rt *scanRuntime) executeScan(
 		close(done)
 	}()
 
-	var lastProgress time.Time
+	// Keep the Coordinator's aggregate synchronized with every accepted batch.
+	// UI progress notification coalescing is performed independently in
+	// bridgeEventSink so batch-level aggregate accuracy is never throttled.
 	onEntries := func(_ []fsmeta.Entry) error {
-		now := rt.nowFn()
-		if !lastProgress.IsZero() && now.Sub(lastProgress) < rt.progressInterval {
-			return nil
+		if err := coord.UpdateAggregate(agg.Aggregate()); err != nil {
+			// Do not abort traversal on non-fatal state/sequence progress
+			// boundary conditions; scan.Run's final UpdateAggregate/Finalize
+			// remains authoritative.
+			if errors.Is(err, scan.ErrSequenceOverflow) ||
+				errors.Is(err, scan.ErrAlreadyTerminal) ||
+				errors.Is(err, scan.ErrNotRunning) {
+				return nil
+			}
+			return err
 		}
-		lastProgress = now
-		// Coalesced progress hint: ignore sequence-overflow or already-terminal
-		// errors here so traversal is never aborted by a progress hint.
-		_ = coord.UpdateAggregate(agg.Aggregate())
 		return nil
 	}
 
-	res, _ := rt.runFn(runCtx, coord, agg, rootPath, onEntries)
+	res, runErr := rt.runFn(runCtx, coord, agg, rootPath, onEntries)
+
+	// Reconcile against the Coordinator's authoritative snapshot. Never attempt
+	// to overwrite or fabricate a new status when the Coordinator has already
+	// committed an immutable terminal state.
+	authSnap := coord.Snapshot()
+	if !authSnap.Status.Terminal() {
+		var termErr error
+		if runCtx.Err() != nil || authSnap.Status == scanmodel.StatusCancelling {
+			coord.RequestCancel()
+			authSnap, termErr = coord.Finalize()
+		} else {
+			authSnap, termErr = coord.Fail()
+		}
+		if termErr != nil && !errors.Is(termErr, scan.ErrAlreadyTerminal) {
+			runErr = errors.Join(runErr, termErr)
+		}
+		authSnap = coord.Snapshot()
+	}
+
+	res.Snapshot = authSnap
 
 	// Retry terminal event delivery once if the initial commit encountered a
-	// transient sink error (no-op when already delivered).
-	_ = coord.FlushTerminal()
+	// transient sink error (no-op when already delivered or sequence-exhausted).
+	flushErr := coord.FlushTerminal()
 
-	dto, err := MapScanSnapshot(res.Snapshot)
+	dto, mapErr := MapScanSnapshot(authSnap)
+	outcome := scanExecutionOutcome{
+		ScanID:            authSnap.ScanID,
+		Snapshot:          authSnap,
+		RunErr:            runErr,
+		FlushErr:          flushErr,
+		MapErr:            mapErr,
+		TerminalCommitted: authSnap.Status.Terminal(),
+		Result:            res,
+	}
+
 	rt.mu.Lock()
 	resCopy := res
 	rt.lastResult = &resCopy
-	if err == nil {
-		dtoCopy := cloneContractSnapshot(dto)
-		rt.latest = &dtoCopy
+	outcomeCopy := outcome
+	rt.lastOutcome = &outcomeCopy
+	if authSnap.Status.Terminal() {
+		rt.recordCompletedLocked(dto, mapErr == nil, outcomeCopy)
 	}
 	rt.mu.Unlock()
 }
 
-func (rt *scanRuntime) emitEvent(name string, payload any) {
-	rt.emitMu.RLock()
-	emitter := rt.emitter
-	rt.emitMu.RUnlock()
-	if emitter != nil {
-		emitter.Emit(name, payload)
+func (rt *scanRuntime) recordCompletedLocked(dto contracts.ScanSnapshot, hasDTO bool, outcome scanExecutionOutcome) {
+	scanID := outcome.ScanID
+	if scanID == "" {
+		return
+	}
+	limit := rt.retainedLimit
+	if limit <= 0 {
+		limit = defaultRetainedSnapshots
+	}
+	if _, exists := rt.outcomes[scanID]; !exists {
+		rt.completedOrder = append(rt.completedOrder, scanID)
+	}
+	if hasDTO {
+		rt.completed[scanID] = cloneContractSnapshot(dto)
+	}
+	rt.outcomes[scanID] = outcome
+
+	for len(rt.completedOrder) > limit {
+		evicted := rt.completedOrder[0]
+		rt.completedOrder = rt.completedOrder[1:]
+		delete(rt.completed, evicted)
+		delete(rt.outcomes, evicted)
 	}
 }
 
+func (rt *scanRuntime) emitEvent(name string, payload any) bool {
+	rt.emitMu.RLock()
+	emitter := rt.emitter
+	rt.emitMu.RUnlock()
+	if emitter == nil {
+		return false
+	}
+	return emitter.Emit(name, payload)
+}
+
+// bridgeEventSink translates Coordinator events into Wails DTO notifications
+// and coalesces high-frequency scan:progress UI hints independently of
+// Coordinator aggregate updates. Terminal events are never coalesced.
 type bridgeEventSink struct {
 	rt *scanRuntime
+
+	mu         sync.Mutex
+	lastEmit   time.Time
+	lastPhase  scanmodel.Phase
+	lastStatus scanmodel.Status
 }
 
 func (b *bridgeEventSink) Emit(event scan.Event) error {
 	switch event.Kind {
 	case scan.EventKindProgress:
+		now := b.rt.nowFn()
+		b.mu.Lock()
+		shouldEmit := b.lastEmit.IsZero() ||
+			event.Snapshot.Status != b.lastStatus ||
+			event.Snapshot.Phase != b.lastPhase ||
+			now.Sub(b.lastEmit) >= b.rt.progressInterval
+		if shouldEmit {
+			b.lastEmit = now
+			b.lastPhase = event.Snapshot.Phase
+			b.lastStatus = event.Snapshot.Status
+		}
+		b.mu.Unlock()
+		if !shouldEmit {
+			return nil
+		}
+
 		dto, err := MapProgressEvent(event)
 		if err != nil {
 			return err
@@ -358,7 +485,9 @@ func (b *bridgeEventSink) Emit(event scan.Event) error {
 		if err != nil {
 			return err
 		}
-		b.rt.emitEvent(contracts.EventNameScanTerminal, dto)
+		if cancelled := b.rt.emitEvent(contracts.EventNameScanTerminal, dto); cancelled {
+			return ErrTerminalEventDelivery
+		}
 		return nil
 	default:
 		return nil
