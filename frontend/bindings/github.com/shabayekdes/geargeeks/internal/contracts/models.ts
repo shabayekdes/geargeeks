@@ -10,6 +10,51 @@ export interface ErrorClassCount {
 }
 
 /**
+ * LargestFileItem is one live largest-file entry. Path is local-only.
+ * CountedInTotals is false for a duplicate hard-link path retained for
+ * display while its physical allocation is counted once.
+ */
+export interface LargestFileItem {
+    "Path": string;
+    "LogicalSizeBytes": number;
+    "AllocatedSizeBytes": number;
+    "AllocatedSizeAvailable": boolean;
+    "ModTime": string;
+    "LinkCount": number;
+    "Linked": boolean;
+    "CountedInTotals": boolean;
+}
+
+/**
+ * LargestFilesQuery selects a bounded page of retained candidate files.
+ * Metric is "logical" or "allocated"; empty provisionally resolves to logical
+ * pending D-29.
+ */
+export interface LargestFilesQuery {
+    "Metric": string;
+    "MinSizeBytes": number;
+    "Cursor": string;
+    "Limit": number;
+}
+
+/**
+ * LargestFilesResult reports a page plus explicit scan-session, metric, cap,
+ * availability, and truncation state.
+ */
+export interface LargestFilesResult {
+    "ScanID": string;
+    "Status": string;
+    "Partial": boolean;
+    "Metric": string;
+    "Files": LargestFileItem[] | null;
+    "NextCursor": string;
+    "MoreAvailable": boolean;
+    "Truncated": boolean;
+    "CandidateCapacity": number;
+    "AllocatedSizeUnavailableFiles": number;
+}
+
+/**
  * ScanErrorSample is local-only live display context. Path must never be
  * persisted in history, and Message must be sanitized.
  */

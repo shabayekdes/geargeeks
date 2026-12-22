@@ -2,9 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScanProgress, ScanTerminal } from "../bindings/events";
+import * as LargestFilesService from "../bindings/github.com/shabayekdes/geargeeks/internal/app/largestfilesservice";
 import * as ScanService from "../bindings/github.com/shabayekdes/geargeeks/internal/app/scanservice";
 import * as VolumeService from "../bindings/github.com/shabayekdes/geargeeks/internal/app/volumeservice";
 import type {
+  LargestFileItem,
+  LargestFilesQuery,
+  LargestFilesResult,
   ScanProgressEvent,
   ScanSnapshot,
   ScanTerminalEvent,
@@ -15,10 +19,12 @@ import type {
 type EventCallback = (event: { name: string; data: unknown }) => void;
 
 const LIST_VOLUMES_METHOD_ID = 1595745115;
+const QUERY_LARGEST_FILES_METHOD_ID = 251469120;
 
 const listeners = new Map<string, Set<EventCallback>>();
 const callByIDMock = vi.fn();
 const listVolumesMock = vi.fn();
+const queryLargestFilesMock = vi.fn();
 
 vi.mock("@wailsio/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@wailsio/runtime")>();
@@ -29,6 +35,9 @@ vi.mock("@wailsio/runtime", async (importOriginal) => {
       ByID: (...args: unknown[]) => {
         if (args[0] === LIST_VOLUMES_METHOD_ID) {
           return listVolumesMock(...args);
+        }
+        if (args[0] === QUERY_LARGEST_FILES_METHOD_ID) {
+          return queryLargestFilesMock(...args);
         }
         return callByIDMock(...args);
       },
@@ -51,6 +60,8 @@ vi.mock("@wailsio/runtime", async (importOriginal) => {
 });
 
 import App from "./App";
+import { LargestFilesSection } from "./components/LargestFilesSection";
+import { useLargestFiles } from "./largestFiles/useLargestFiles";
 
 function emitRuntimeEvent(name: string, data: unknown) {
   const bucket = listeners.get(name);
@@ -131,12 +142,57 @@ function makeVolumeInfo(overrides: Partial<VolumeInfo> = {}): VolumeInfo {
   };
 }
 
+function makeLargestFileItem(overrides: Partial<LargestFileItem> = {}): LargestFileItem {
+  return {
+    Path: "/data/archive.tar",
+    LogicalSizeBytes: 50 * 1024 * 1024,
+    AllocatedSizeBytes: 52 * 1024 * 1024,
+    AllocatedSizeAvailable: true,
+    ModTime: "2026-12-22T12:00:00Z",
+    LinkCount: 1,
+    Linked: false,
+    CountedInTotals: true,
+    ...overrides,
+  };
+}
+
+function makeLargestFilesResult(overrides: Partial<LargestFilesResult> = {}): LargestFilesResult {
+  return {
+    ScanID: "scan-1",
+    Status: "complete",
+    Partial: false,
+    Metric: "logical",
+    Files: [],
+    NextCursor: "",
+    MoreAvailable: false,
+    Truncated: false,
+    CandidateCapacity: 100,
+    AllocatedSizeUnavailableFiles: 0,
+    ...overrides,
+  };
+}
+
+function defaultLargestFilesReply(
+  _methodID: unknown,
+  scanID: string,
+  query: LargestFilesQuery
+): Promise<LargestFilesResult> {
+  return Promise.resolve(
+    makeLargestFilesResult({
+      ScanID: scanID,
+      Metric: query?.Metric || "logical",
+    })
+  );
+}
+
 describe("Phase 3B Storage Analyzer desktop experience", () => {
   beforeEach(() => {
     listeners.clear();
     callByIDMock.mockReset();
     listVolumesMock.mockReset();
+    queryLargestFilesMock.mockReset();
     listVolumesMock.mockResolvedValue(makeVolumeOverview());
+    queryLargestFilesMock.mockImplementation(defaultLargestFilesReply);
   });
 
   afterEach(() => {
@@ -867,6 +923,8 @@ describe("Phase 3C Volume Discovery & Storage Overview integration", () => {
     listeners.clear();
     callByIDMock.mockReset();
     listVolumesMock.mockReset();
+    queryLargestFilesMock.mockReset();
+    queryLargestFilesMock.mockImplementation(defaultLargestFilesReply);
   });
 
   afterEach(() => {
@@ -1316,6 +1374,867 @@ describe("Phase 3C Volume Discovery & Storage Overview integration", () => {
       expect(screen.getAllByRole("alert")).toHaveLength(2);
     });
 
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("volumes-error")).toBeNull();
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryAllByRole("alert")).toHaveLength(0);
+    });
+  });
+});
+
+describe("Phase 4A Largest Files Finder integration", () => {
+  beforeEach(() => {
+    listeners.clear();
+    callByIDMock.mockReset();
+    listVolumesMock.mockReset();
+    queryLargestFilesMock.mockReset();
+    listVolumesMock.mockResolvedValue(makeVolumeOverview());
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("exposes strictly the narrow QueryLargestFiles RPC alongside ScanService and VolumeService", () => {
+    expect(Object.keys(LargestFilesService).sort()).toEqual(["QueryLargestFiles"]);
+    expect(Object.keys(ScanService).sort()).toEqual(["CancelScan", "GetScanStatus", "StartScan"]);
+    expect(Object.keys(VolumeService).sort()).toEqual(["ListVolumes"]);
+  });
+
+  it("stays idle with zero queries, previews an active scan on demand, and auto-loads on completion", async () => {
+    callByIDMock
+      .mockResolvedValueOnce(makeSnapshot()) // hydrate idle
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          ScanID: "scan-4a-1",
+          Status: "running",
+          Phase: "analysis",
+          Sequence: 1,
+        })
+      ); // StartScan("/home/user/videos")
+
+    queryLargestFilesMock
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-4a-1",
+          Status: "running",
+          Partial: true,
+          Metric: "logical",
+          Files: [
+            makeLargestFileItem({
+              Path: "/home/user/videos/clip-in-progress.mkv",
+              LogicalSizeBytes: 25 * 1024 * 1024,
+              AllocatedSizeBytes: 25 * 1024 * 1024,
+            }),
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-4a-1",
+          Status: "complete",
+          Partial: false,
+          Metric: "logical",
+          Files: [
+            makeLargestFileItem({
+              Path: "/home/user/videos/movie.mkv",
+              LogicalSizeBytes: 500 * 1024 * 1024,
+              AllocatedSizeBytes: 500 * 1024 * 1024,
+            }),
+          ],
+        })
+      );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-idle")).toBeTruthy();
+    });
+    expect(queryLargestFilesMock).not.toHaveBeenCalled();
+
+    const input = screen.getByLabelText("Scan Root Directory");
+    fireEvent.change(input, { target: { value: "/home/user/videos" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start Scan" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-active-prompt")).toBeTruthy();
+    });
+    expect(queryLargestFilesMock).not.toHaveBeenCalled();
+
+    // Preview during running scan sends exactly one query and renders Partial banner.
+    fireEvent.click(screen.getByRole("button", { name: "Preview Current Results" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain(
+        "/home/user/videos/clip-in-progress.mkv"
+      );
+    });
+    expect(queryLargestFilesMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("largest-files-partial-banner").textContent).toContain(
+      "still running"
+    );
+
+    // Transition to complete automatically reloads final authoritative page 1.
+    act(() => {
+      emitRuntimeEvent(ScanTerminal, {
+        Snapshot: makeSnapshot({
+          ScanID: "scan-4a-1",
+          Status: "complete",
+          Phase: "finalized",
+          Sequence: 5,
+          Files: 20,
+          Directories: 3,
+        }),
+      } satisfies ScanTerminalEvent);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain(
+        "/home/user/videos/movie.mkv"
+      );
+    });
+    expect(queryLargestFilesMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("largest-files-partial-banner")).toBeNull();
+  });
+
+  it("renders capped truncation, cursor pagination, hard links, unavailable allocation, metric switching, and threshold filtering", async () => {
+    callByIDMock.mockResolvedValueOnce(
+      makeSnapshot({
+        ScanID: "scan-rich",
+        Status: "complete",
+        Phase: "finalized",
+        Sequence: 8,
+        Files: 500,
+        Directories: 12,
+      })
+    );
+
+    queryLargestFilesMock
+      // 1. Initial logical page 1 (capped + more available + hardlink + unavailable alloc)
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-rich",
+          Status: "complete",
+          Partial: false,
+          Metric: "logical",
+          CandidateCapacity: 100,
+          Truncated: true,
+          MoreAvailable: true,
+          NextCursor: "v1:2",
+          AllocatedSizeUnavailableFiles: 2,
+          Files: [
+            makeLargestFileItem({
+              Path: "/data/no-blocks.img",
+              LogicalSizeBytes: 200 * 1024 * 1024,
+              AllocatedSizeBytes: 0,
+              AllocatedSizeAvailable: false,
+            }),
+            makeLargestFileItem({
+              Path: "/data/link-copy.bin",
+              LogicalSizeBytes: 100 * 1024 * 1024,
+              AllocatedSizeBytes: 100 * 1024 * 1024,
+              LinkCount: 2,
+              Linked: true,
+              CountedInTotals: false,
+            }),
+          ],
+        })
+      )
+      // 2. Load More page 2
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-rich",
+          Status: "complete",
+          Partial: false,
+          Metric: "logical",
+          CandidateCapacity: 100,
+          Truncated: true,
+          MoreAvailable: false,
+          NextCursor: "",
+          AllocatedSizeUnavailableFiles: 2,
+          Files: [
+            makeLargestFileItem({
+              Path: "/data/page2-file.bin",
+              LogicalSizeBytes: 50 * 1024 * 1024,
+              AllocatedSizeBytes: 50 * 1024 * 1024,
+            }),
+          ],
+        })
+      )
+      // 3. Switch to allocated metric
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-rich",
+          Status: "complete",
+          Partial: false,
+          Metric: "allocated",
+          CandidateCapacity: 100,
+          Truncated: false,
+          MoreAvailable: false,
+          NextCursor: "",
+          AllocatedSizeUnavailableFiles: 2,
+          Files: [
+            makeLargestFileItem({
+              Path: "/data/dense.bin",
+              LogicalSizeBytes: 60 * 1024 * 1024,
+              AllocatedSizeBytes: 120 * 1024 * 1024,
+            }),
+          ],
+        })
+      )
+      // 4. Filter threshold >= 1 GiB -> empty state
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-rich",
+          Status: "complete",
+          Partial: false,
+          Metric: "allocated",
+          CandidateCapacity: 100,
+          Truncated: false,
+          MoreAvailable: false,
+          NextCursor: "",
+          AllocatedSizeUnavailableFiles: 2,
+          Files: [],
+        })
+      )
+      // 5. Reset threshold -> Any size
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-rich",
+          Status: "complete",
+          Partial: false,
+          Metric: "allocated",
+          CandidateCapacity: 100,
+          Truncated: false,
+          MoreAvailable: false,
+          NextCursor: "",
+          AllocatedSizeUnavailableFiles: 2,
+          Files: [
+            makeLargestFileItem({
+              Path: "/data/dense.bin",
+              LogicalSizeBytes: 60 * 1024 * 1024,
+              AllocatedSizeBytes: 120 * 1024 * 1024,
+            }),
+          ],
+        })
+      );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0")).toBeTruthy();
+    });
+
+    // Truncated banner, unavailable allocation notice, Unavailable cell, and hardlink tags.
+    expect(screen.getByTestId("largest-files-truncated-banner").textContent).toContain("top 100");
+    expect(screen.getByTestId("largest-files-unavailable-alloc-notice").textContent).toContain(
+      "2 regular files lacked"
+    );
+    expect(screen.getByTestId("largest-file-row-0").textContent).toContain("Unavailable");
+    expect(screen.getByTestId("largest-file-row-1").textContent).toContain("Hard link (2)");
+    expect(screen.getByTestId("largest-file-row-1").textContent).toContain("Duplicate link");
+
+    // Load More appends page 2 via cursor "v1:2" and hides button when MoreAvailable is false.
+    fireEvent.click(screen.getByTestId("largest-files-load-more"));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-2").textContent).toContain("/data/page2-file.bin");
+    });
+    expect(queryLargestFilesMock).toHaveBeenNthCalledWith(2, QUERY_LARGEST_FILES_METHOD_ID, "scan-rich", {
+      Metric: "logical",
+      MinSizeBytes: 0,
+      Cursor: "v1:2",
+      Limit: 25,
+    });
+    expect(screen.queryByTestId("largest-files-load-more")).toBeNull();
+
+    // Switch metric to Allocated Size.
+    fireEvent.click(screen.getByTestId("largest-files-metric-allocated"));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/data/dense.bin");
+    });
+    expect(screen.getByTestId("largest-files-unavailable-alloc-notice").textContent).toContain(
+      "cannot be ranked by allocated size"
+    );
+
+    // Filter >= 1 GiB -> empty state with Show All Sizes reset button.
+    fireEvent.change(screen.getByTestId("largest-files-threshold"), {
+      target: { value: String(1024 * 1024 * 1024) },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-empty").textContent).toContain("1.00 GiB");
+    });
+
+    fireEvent.click(screen.getByTestId("largest-files-reset-threshold"));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/data/dense.bin");
+    });
+  });
+
+  it("ignores out-of-order overlapping responses in StrictMode and clears old paths immediately on new scan", async () => {
+    let resolveFirst!: (res: LargestFilesResult) => void;
+    let resolveSecond!: (res: LargestFilesResult) => void;
+    const firstPending = new Promise<LargestFilesResult>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPending = new Promise<LargestFilesResult>((resolve) => {
+      resolveSecond = resolve;
+    });
+
+    function StrictHarness({ scanID, status }: { scanID: string; status: string }) {
+      const state = useLargestFiles(scanID, status);
+      return (
+        <LargestFilesSection
+          scanID={scanID}
+          scanStatus={status}
+          metric={state.metric}
+          minSizeBytes={state.minSizeBytes}
+          appliedMinSizeBytes={state.appliedMinSizeBytes}
+          files={state.files}
+          meta={state.meta}
+          loading={state.loading}
+          loadingMore={state.loadingMore}
+          hasLoaded={state.hasLoaded}
+          canLoadMore={state.canLoadMore}
+          error={state.error}
+          onMetricChange={state.setMetric}
+          onMinSizeChange={state.setMinSizeBytes}
+          onReload={() => void state.loadFirstPage()}
+          onLoadMore={() => void state.loadMore()}
+          onDismissError={state.dismissError}
+        />
+      );
+    }
+
+    queryLargestFilesMock.mockReturnValueOnce(firstPending).mockReturnValueOnce(secondPending);
+
+    const { rerender } = render(
+      <StrictMode>
+        <StrictHarness scanID="scan-strict" status="complete" />
+      </StrictMode>
+    );
+
+    await waitFor(() => {
+      expect(queryLargestFilesMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByTestId("largest-files-loading")).toBeTruthy();
+
+    await act(async () => {
+      resolveSecond(
+        makeLargestFilesResult({
+          ScanID: "scan-strict",
+          Files: [makeLargestFileItem({ Path: "/latest/winner.iso" })],
+        })
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/latest/winner.iso");
+    });
+
+    // Late resolution of first overlapping request must not overwrite latest rows.
+    await act(async () => {
+      resolveFirst(
+        makeLargestFilesResult({
+          ScanID: "scan-strict",
+          Files: [makeLargestFileItem({ Path: "/stale/loser.iso" })],
+        })
+      );
+    });
+    expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/latest/winner.iso");
+    expect(screen.queryByText("/stale/loser.iso")).toBeNull();
+
+    // Switching to a new active scan immediately clears paths belonging to scan-strict.
+    rerender(
+      <StrictMode>
+        <StrictHarness scanID="scan-next" status="running" />
+      </StrictMode>
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-active-prompt")).toBeTruthy();
+    });
+    expect(screen.queryByText("/latest/winner.iso")).toBeNull();
+  });
+
+  it("discards a pending response from a previous scan session after a newer scan completes", async () => {
+    let resolveScan1Query!: (res: LargestFilesResult) => void;
+    const scan1Pending = new Promise<LargestFilesResult>((resolve) => {
+      resolveScan1Query = resolve;
+    });
+
+    callByIDMock
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          ScanID: "scan-old",
+          Status: "complete",
+          Phase: "finalized",
+          Sequence: 3,
+        })
+      )
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          ScanID: "scan-new",
+          Status: "running",
+          Phase: "discovery",
+          Sequence: 1,
+        })
+      );
+
+    queryLargestFilesMock
+      .mockReturnValueOnce(scan1Pending)
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-new",
+          Status: "complete",
+          Partial: false,
+          Files: [makeLargestFileItem({ Path: "/new-scan/current.bin" })],
+        })
+      );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(queryLargestFilesMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Start scan-new while scan-old's query is still pending, then complete scan-new.
+    const input = screen.getByLabelText("Scan Root Directory");
+    fireEvent.change(input, { target: { value: "/new-scan" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start Scan" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("scan-id").textContent).toBe("scan-new");
+    });
+
+    act(() => {
+      emitRuntimeEvent(ScanTerminal, {
+        Snapshot: makeSnapshot({
+          ScanID: "scan-new",
+          Status: "complete",
+          Phase: "finalized",
+          Sequence: 4,
+          Files: 1,
+          Directories: 1,
+        }),
+      } satisfies ScanTerminalEvent);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/new-scan/current.bin");
+    });
+
+    // Late resolution of scan-old's query must be ignored completely.
+    await act(async () => {
+      resolveScan1Query(
+        makeLargestFilesResult({
+          ScanID: "scan-old",
+          Status: "complete",
+          Partial: false,
+          Files: [makeLargestFileItem({ Path: "/old-scan/leaked.bin" })],
+        })
+      );
+    });
+    expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/new-scan/current.bin");
+    expect(screen.queryByText("/old-scan/leaked.bin")).toBeNull();
+  });
+
+  it("handles stale/evicted session errors, Retry, Escape dismissal, mismatched ScanID rejection, and unmount cleanup", async () => {
+    let resolveLate!: (res: LargestFilesResult) => void;
+    const latePending = new Promise<LargestFilesResult>((resolve) => {
+      resolveLate = resolve;
+    });
+
+    callByIDMock.mockResolvedValueOnce(
+      makeSnapshot({
+        ScanID: "scan-evicted",
+        Status: "partial",
+        Phase: "finalized",
+        Sequence: 6,
+      })
+    );
+
+    queryLargestFilesMock
+      .mockRejectedValueOnce(new Error("scan: scan not found"))
+      .mockResolvedValueOnce(
+        // Mismatched ScanID payload must be ignored without corrupting UI.
+        makeLargestFilesResult({
+          ScanID: "scan-foreign-id",
+          Status: "complete",
+          Partial: false,
+          Files: [makeLargestFileItem({ Path: "/foreign/secret.bin" })],
+        })
+      )
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-evicted",
+          Status: "partial",
+          Partial: true,
+          Files: [makeLargestFileItem({ Path: "/evicted/recovered.bin" })],
+        })
+      )
+      .mockReturnValueOnce(latePending);
+
+    const { unmount } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-error").textContent).toContain(
+        "no longer retained in memory"
+      );
+    });
+
+    // Escape dismisses the largest-files error alert.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("largest-files-error")).toBeNull();
+    });
+
+    // Refresh gets mismatched ScanID -> must be discarded.
+    fireEvent.click(screen.getByTestId("largest-files-reload"));
+    await waitFor(() => {
+      expect(queryLargestFilesMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByText("/foreign/secret.bin")).toBeNull();
+
+    // Next Refresh succeeds with matching ScanID and partial status caveat.
+    fireEvent.click(screen.getByTestId("largest-files-reload"));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain(
+        "/evicted/recovered.bin"
+      );
+    });
+    expect(screen.getByTestId("largest-files-partial-banner").textContent).toContain(
+      "Partial scan"
+    );
+
+    // Unmount while a query is in-flight must not throw when it settles later.
+    fireEvent.click(screen.getByTestId("largest-files-reload"));
+    unmount();
+    await act(async () => {
+      resolveLate(
+        makeLargestFilesResult({
+          ScanID: "scan-evicted",
+          Files: [makeLargestFileItem({ Path: "/after-unmount.bin" })],
+        })
+      );
+    });
+  });
+
+  it("prevents cross-filter Load More corruption and stale empty-state text after failed filter switches (F-01, F-05)", async () => {
+    callByIDMock.mockResolvedValueOnce(
+      makeSnapshot({
+        ScanID: "scan-filter-err",
+        Status: "complete",
+        Phase: "finalized",
+        Sequence: 4,
+      })
+    );
+
+    queryLargestFilesMock
+      // 1. Initial logical page 1 with MoreAvailable=true
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-filter-err",
+          Metric: "logical",
+          MoreAvailable: true,
+          NextCursor: "v1:1",
+          Files: [makeLargestFileItem({ Path: "/logical/first.bin" })],
+        })
+      )
+      // 2. Switch to allocated fails transiently
+      .mockRejectedValueOnce(new Error("bridge busy"))
+      // 3. Click Retry inside alert recovers allocated view
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-filter-err",
+          Metric: "allocated",
+          MoreAvailable: false,
+          NextCursor: "",
+          Files: [],
+        })
+      )
+      // 4. Filter >= 1 GiB returns empty
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-filter-err",
+          Metric: "allocated",
+          MoreAvailable: false,
+          NextCursor: "",
+          Files: [],
+        })
+      )
+      // 5. Clicking Show All Sizes fails transiently -> applied threshold copy must stay honest
+      .mockRejectedValueOnce(new Error("transient failure"));
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-load-more")).toBeTruthy();
+    });
+
+    // Switch to Allocated Size -> fails -> Load More must NOT remain available for old logical cursor.
+    fireEvent.click(screen.getByTestId("largest-files-metric-allocated"));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-error").textContent).toContain("bridge busy");
+    });
+    expect(screen.queryByTestId("largest-files-load-more")).toBeNull();
+    expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/logical/first.bin");
+
+    // Click Retry button explicitly (with contextual aria-label) to recover.
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading largest files" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("largest-files-error")).toBeNull();
+      expect(screen.getByTestId("largest-files-empty").textContent).toContain(
+        "No regular files were recorded"
+      );
+    });
+
+    // Apply >= 1 GiB threshold -> empty threshold message shown.
+    fireEvent.change(screen.getByTestId("largest-files-threshold"), {
+      target: { value: String(1024 * 1024 * 1024) },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-empty").textContent).toContain("1.00 GiB");
+    });
+
+    // Click Show All Sizes -> fails -> empty copy must STILL refer to 1.00 GiB, not "No regular files".
+    fireEvent.click(screen.getByTestId("largest-files-reset-threshold"));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-error").textContent).toContain("transient failure");
+    });
+    expect(screen.getByTestId("largest-files-empty").textContent).toContain("1.00 GiB");
+    expect(screen.getByTestId("largest-files-empty").textContent).not.toContain(
+      "No regular files were recorded"
+    );
+
+    // Click Dismiss button explicitly (with contextual aria-label).
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss largest files error" }));
+    expect(screen.queryByTestId("largest-files-error")).toBeNull();
+  });
+
+  it("synchronously clears previous scan paths on ScanID transition, hides Load More in active preview, handles Load More failure/dedup, LinkCount=0, a11y, and lifecycle caveats (F-02, F-03, F-04, F-06, F-07)", async () => {
+    let resolvePage2!: (res: LargestFilesResult) => void;
+    const pendingPage2 = new Promise<LargestFilesResult>((resolve) => {
+      resolvePage2 = resolve;
+    });
+
+    const renderedPathsDuringTransition: string[] = [];
+    function TransitionProbe({ scanID, status }: { scanID: string; status: string }) {
+      const state = useLargestFiles(scanID, status);
+      if (scanID === "scan-b") {
+        renderedPathsDuringTransition.push(...state.files.map((f) => f.Path));
+      }
+      return (
+        <LargestFilesSection
+          scanID={scanID}
+          scanStatus={status}
+          metric={state.metric}
+          minSizeBytes={state.minSizeBytes}
+          appliedMinSizeBytes={state.appliedMinSizeBytes}
+          files={state.files}
+          meta={state.meta}
+          loading={state.loading}
+          loadingMore={state.loadingMore}
+          hasLoaded={state.hasLoaded}
+          canLoadMore={state.canLoadMore}
+          error={state.error}
+          onMetricChange={state.setMetric}
+          onMinSizeChange={state.setMinSizeBytes}
+          onReload={() => void state.loadFirstPage()}
+          onLoadMore={() => void state.loadMore()}
+          onDismissError={state.dismissError}
+        />
+      );
+    }
+
+    queryLargestFilesMock
+      // 1. scan-a complete with LinkCount=0 entry + MoreAvailable=true
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-a",
+          Status: "complete",
+          Partial: false,
+          Metric: "logical",
+          MoreAvailable: true,
+          NextCursor: "v1:1",
+          Files: [
+            makeLargestFileItem({
+              Path: "/scan-a/unknown-links.bin",
+              LinkCount: 0,
+              Linked: false,
+              CountedInTotals: true,
+            }),
+          ],
+        })
+      )
+      // 2. Load More fails with invalid cursor -> preserves page-1 rows
+      .mockRejectedValueOnce(new Error("analyzer: invalid query cursor"))
+      // 3. Load More retry stays pending to verify double-click deduplication & aria-busy
+      .mockReturnValueOnce(pendingPage2)
+      // 4. Active preview on scan-b with MoreAvailable=true -> Load More hidden during active scan
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-b",
+          Status: "running",
+          Partial: true,
+          Metric: "logical",
+          MoreAvailable: true,
+          NextCursor: "v1:1",
+          Files: [makeLargestFileItem({ Path: "/scan-b/live.bin" })],
+        })
+      )
+      // 5. scan-b cancelled -> auto-loads cancelled caveat
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-b",
+          Status: "cancelled",
+          Partial: true,
+          Metric: "logical",
+          MoreAvailable: false,
+          NextCursor: "",
+          Files: [makeLargestFileItem({ Path: "/scan-b/cancelled.bin" })],
+        })
+      )
+      // 6. scan-c failed -> auto-loads failed caveat + all allocation unavailable empty state
+      .mockResolvedValueOnce(
+        makeLargestFilesResult({
+          ScanID: "scan-c",
+          Status: "failed",
+          Partial: true,
+          Metric: "allocated",
+          AllocatedSizeUnavailableFiles: 4,
+          Files: [],
+        })
+      );
+
+    const { rerender } = render(<TransitionProbe scanID="scan-a" status="complete" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0")).toBeTruthy();
+    });
+
+    // F-03: LinkCount === 0 must NOT be labeled "Single path".
+    expect(screen.getByTestId("largest-file-row-0").textContent).toContain("Link count unavailable");
+    expect(screen.getByTestId("largest-file-row-0").textContent).not.toContain("Single path");
+
+    // F-06: aria-sort reflects active logical metric and aria-pressed matches toggle.
+    expect(screen.getByRole("columnheader", { name: "Logical Size" }).getAttribute("aria-sort")).toBe(
+      "descending"
+    );
+    expect(
+      screen.getByRole("columnheader", { name: "Allocated Size" }).getAttribute("aria-sort")
+    ).toBe("none");
+    expect(screen.getByTestId("largest-files-metric-logical").getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    expect(screen.getByTestId("largest-files-section").getAttribute("aria-busy")).toBe("false");
+
+    // Load More error preserves page-1 rows and reports cursor error.
+    fireEvent.click(screen.getByTestId("largest-files-load-more"));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-error").textContent).toContain(
+        "Pagination cursor is no longer valid"
+      );
+    });
+    expect(screen.getByTestId("largest-file-row-0").textContent).toContain(
+      "/scan-a/unknown-links.bin"
+    );
+
+    // Double-click Load More deduplicates in-flight append and sets aria-busy="true".
+    const loadMoreBtn = screen.getByTestId("largest-files-load-more");
+    fireEvent.click(loadMoreBtn);
+    fireEvent.click(loadMoreBtn);
+    expect(queryLargestFilesMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId("largest-files-section").getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => {
+      resolvePage2(
+        makeLargestFilesResult({
+          ScanID: "scan-a",
+          Status: "complete",
+          MoreAvailable: false,
+          Files: [makeLargestFileItem({ Path: "/scan-a/page2.bin" })],
+        })
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-1").textContent).toContain("/scan-a/page2.bin");
+    });
+
+    // F-02: Switching to scan-b must synchronously expose zero paths from scan-a on the first render.
+    rerender(<TransitionProbe scanID="scan-b" status="running" />);
+    expect(renderedPathsDuringTransition).toEqual([]);
+    expect(screen.queryByText("/scan-a/unknown-links.bin")).toBeNull();
+
+    // F-04: Active-scan preview hides Load More even when MoreAvailable=true.
+    fireEvent.click(screen.getByRole("button", { name: "Preview Current Results" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain("/scan-b/live.bin");
+    });
+    expect(screen.queryByTestId("largest-files-load-more")).toBeNull();
+    expect(screen.getByTestId("largest-files-footer-meta").textContent).toContain(
+      "pagination enables when scan finishes"
+    );
+
+    // Transition running -> cancelling does NOT trigger an extra RPC; -> cancelled auto-loads once.
+    const callsBeforeCancelling = queryLargestFilesMock.mock.calls.length;
+    rerender(<TransitionProbe scanID="scan-b" status="cancelling" />);
+    expect(queryLargestFilesMock).toHaveBeenCalledTimes(callsBeforeCancelling);
+
+    rerender(<TransitionProbe scanID="scan-b" status="cancelled" />);
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-file-row-0").textContent).toContain(
+        "/scan-b/cancelled.bin"
+      );
+    });
+    expect(screen.getByTestId("largest-files-partial-banner").textContent).toContain(
+      "cancelled before finishing"
+    );
+
+    // Failed scan with all allocation unavailable under allocated metric renders honest empty copy.
+    rerender(<TransitionProbe scanID="scan-c" status="failed" />);
+    await waitFor(() => {
+      expect(screen.getByTestId("largest-files-partial-banner").textContent).toContain(
+        "failed before completion"
+      );
+    });
+    expect(screen.getByTestId("largest-files-empty").textContent).toContain(
+      "No regular files with trustworthy allocated-block metadata"
+    );
+  });
+
+  it("coordinates window Escape across all three alert panels (focused largest-files alert first, then top-down)", async () => {
+    listVolumesMock.mockRejectedValueOnce(new Error("app: volume discovery timed out"));
+    callByIDMock
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          ScanID: "scan-3alerts",
+          Status: "complete",
+          Phase: "finalized",
+          Sequence: 5,
+        })
+      )
+      .mockRejectedValueOnce(new Error("bridge timeout")); // Refresh scan error
+    queryLargestFilesMock.mockRejectedValueOnce(new Error("scan: scan not found"));
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-error")).toBeTruthy();
+      expect(screen.getByTestId("largest-files-error")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(screen.getAllByRole("alert")).toHaveLength(3);
+    });
+
+    // Focus inside .largest-files-alert -> Escape dismisses ONLY largest-files alert first.
+    const dismissLargestBtn = screen.getByRole("button", { name: "Dismiss largest files error" });
+    dismissLargestBtn.focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("largest-files-error")).toBeNull();
+      expect(screen.getAllByRole("alert")).toHaveLength(2);
+    });
+
+    // Next Escape dismisses volume alert (top-down), final Escape dismisses scan alert.
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByTestId("volumes-error")).toBeNull();

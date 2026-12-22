@@ -769,7 +769,7 @@ func inspectChildEntry(
 		return fsmeta.Entry{}, skipMountBoundary, nil, nil
 	}
 
-	size, allocated, err := sizesFromStatx(rec, kind)
+	size, allocated, allocatedUnavailable, err := sizesFromStatx(rec, kind)
 	if err != nil {
 		return fsmeta.Entry{}, skipNone, nil, err
 	}
@@ -782,13 +782,14 @@ func inspectChildEntry(
 	}
 
 	entry := fsmeta.Entry{
-		Path:          displayPath,
-		Kind:          kind,
-		Size:          size,
-		AllocatedSize: allocated,
-		ModTime:       modTimeFromStatx(rec),
-		Identity:      identity,
-		Mount:         mountID,
+		Path:                     displayPath,
+		Kind:                     kind,
+		Size:                     size,
+		AllocatedSize:            allocated,
+		AllocatedSizeUnavailable: allocatedUnavailable,
+		ModTime:                  modTimeFromStatx(rec),
+		Identity:                 identity,
+		Mount:                    mountID,
 	}
 	return entry, skipNone, nil, nil
 }
@@ -1064,25 +1065,27 @@ func sameFileObject(a, b fsmeta.FileIdentity) bool {
 		a.FileID == b.FileID
 }
 
-func sizesFromStatx(rec statxRecord, kind fsmeta.EntryKind) (int64, int64, error) {
+func sizesFromStatx(rec statxRecord, kind fsmeta.EntryKind) (int64, int64, bool, error) {
 	if kind != fsmeta.EntryKindRegular {
-		return 0, 0, nil
+		return 0, 0, false, nil
 	}
 	var size int64
 	if rec.Mask&statxSize != 0 {
 		if rec.Size > math.MaxInt64 {
-			return 0, 0, fmt.Errorf("%w: file size exceeds int64", ErrSafetyViolation)
+			return 0, 0, false, fmt.Errorf("%w: file size exceeds int64", ErrSafetyViolation)
 		}
 		size = int64(rec.Size)
 	}
 	var allocated int64
+	allocatedUnavailable := true
 	if rec.Mask&statxBlocks != 0 {
 		if rec.Blocks > math.MaxInt64/statxBlockBytes {
-			return 0, 0, fmt.Errorf("%w: allocated size exceeds int64", ErrSafetyViolation)
+			return 0, 0, false, fmt.Errorf("%w: allocated size exceeds int64", ErrSafetyViolation)
 		}
 		allocated = int64(rec.Blocks * statxBlockBytes)
+		allocatedUnavailable = false
 	}
-	return size, allocated, nil
+	return size, allocated, allocatedUnavailable, nil
 }
 
 // modTimeFromStatx converts a statx_timestamp to Unix nanoseconds UTC with

@@ -105,6 +105,7 @@ type scanRuntime struct {
 	completedOrder []string
 	completed      map[string]contracts.ScanSnapshot
 	outcomes       map[string]scanExecutionOutcome
+	analyzers      map[string]*analyzer.Analyzer
 	lastResult     *scan.RunResult
 	lastOutcome    *scanExecutionOutcome
 }
@@ -123,6 +124,7 @@ func NewScanAppWithSource[R scan.Handle, W scan.Handle](source scan.MetadataSour
 		nowFn:            time.Now,
 		completed:        make(map[string]contracts.ScanSnapshot, defaultRetainedSnapshots),
 		outcomes:         make(map[string]scanExecutionOutcome, defaultRetainedSnapshots),
+		analyzers:        make(map[string]*analyzer.Analyzer, defaultRetainedSnapshots+1),
 		runFn: func(
 			ctx context.Context,
 			coord *scan.Coordinator,
@@ -176,7 +178,7 @@ func (s *ScanService) StartScan(rootPath string) (contracts.ScanSnapshot, error)
 		TopFileCapacity:  defaultTopFileCapacity,
 	})
 	if err != nil {
-		rt.abortStart(done, cancelRun)
+		rt.abortStart(scanID, done, cancelRun)
 		return contracts.ScanSnapshot{}, err
 	}
 
@@ -189,14 +191,20 @@ func (s *ScanService) StartScan(rootPath string) (contracts.ScanSnapshot, error)
 		EventSink:           sink,
 	})
 	if err != nil {
-		rt.abortStart(done, cancelRun)
+		rt.abortStart(scanID, done, cancelRun)
 		return contracts.ScanSnapshot{}, err
 	}
+
+	// Retain the analyzer under the exact ScanID immediately after Manager
+	// admission so bounded queries may observe an active scan safely.
+	rt.mu.Lock()
+	rt.analyzers[scanID] = agg
+	rt.mu.Unlock()
 
 	initialSnap, err := MapScanSnapshot(coord.Snapshot())
 	if err != nil {
 		_, _ = coord.Fail()
-		rt.abortStart(done, cancelRun)
+		rt.abortStart(scanID, done, cancelRun)
 		return contracts.ScanSnapshot{}, err
 	}
 
@@ -310,7 +318,7 @@ func (l *ScanLifecycle) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (rt *scanRuntime) abortStart(done chan struct{}, cancel context.CancelFunc) {
+func (rt *scanRuntime) abortStart(scanID string, done chan struct{}, cancel context.CancelFunc) {
 	cancel()
 	rt.mu.Lock()
 	if rt.activeDone == done {
@@ -318,6 +326,7 @@ func (rt *scanRuntime) abortStart(done chan struct{}, cancel context.CancelFunc)
 		rt.activeCancel = nil
 		rt.activeDone = nil
 	}
+	delete(rt.analyzers, scanID)
 	rt.mu.Unlock()
 	close(done)
 }
@@ -382,6 +391,13 @@ func (rt *scanRuntime) executeScan(
 
 	res.Snapshot = authSnap
 
+	// Once scan.Run has stopped all workers and the Coordinator has committed a
+	// terminal state, seal the analyzer to release the temporary hardlink
+	// identity map while keeping the bounded candidate heaps queryable.
+	if authSnap.Status.Terminal() {
+		agg.Seal()
+	}
+
 	// Retry terminal event delivery once if the initial commit encountered a
 	// transient sink error (no-op when already delivered or sequence-exhausted).
 	flushErr := coord.FlushTerminal()
@@ -430,6 +446,7 @@ func (rt *scanRuntime) recordCompletedLocked(dto contracts.ScanSnapshot, hasDTO 
 		rt.completedOrder = rt.completedOrder[1:]
 		delete(rt.completed, evicted)
 		delete(rt.outcomes, evicted)
+		delete(rt.analyzers, evicted)
 	}
 }
 

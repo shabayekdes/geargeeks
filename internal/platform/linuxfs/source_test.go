@@ -1748,3 +1748,66 @@ func TestFA03RealLinuxFSTransientBudgetPaths(t *testing.T) {
 		})
 	})
 }
+
+func TestSizesFromStatxAvailabilityAndSafety(t *testing.T) {
+	t.Run("non-regular entries report zero sizes and no unavailable flag", func(t *testing.T) {
+		size, allocated, unavailable, err := sizesFromStatx(statxRecord{
+			Mask:   statxBasicStats,
+			Size:   12345,
+			Blocks: 8,
+		}, fsmeta.EntryKindDirectory)
+		if err != nil || size != 0 || allocated != 0 || unavailable {
+			t.Fatalf("directory sizes = (%d, %d, %v, %v), want zero/available/nil", size, allocated, unavailable, err)
+		}
+	})
+
+	t.Run("regular file with size and blocks masks reports exact values", func(t *testing.T) {
+		size, allocated, unavailable, err := sizesFromStatx(statxRecord{
+			Mask:   statxSize | statxBlocks,
+			Size:   12345,
+			Blocks: 8,
+		}, fsmeta.EntryKindRegular)
+		if err != nil || size != 12345 || allocated != 4096 || unavailable {
+			t.Fatalf("regular sizes = (%d, %d, %v, %v), want 12345/4096/false/nil", size, allocated, unavailable, err)
+		}
+	})
+
+	t.Run("regular file with known zero blocks remains available", func(t *testing.T) {
+		size, allocated, unavailable, err := sizesFromStatx(statxRecord{
+			Mask:   statxSize | statxBlocks,
+			Size:   1024,
+			Blocks: 0,
+		}, fsmeta.EntryKindRegular)
+		if err != nil || size != 1024 || allocated != 0 || unavailable {
+			t.Fatalf("known zero blocks = (%d, %d, %v, %v), want 1024/0/false/nil", size, allocated, unavailable, err)
+		}
+	})
+
+	t.Run("missing blocks mask marks allocation unavailable rather than zero", func(t *testing.T) {
+		size, allocated, unavailable, err := sizesFromStatx(statxRecord{
+			Mask:   statxSize,
+			Size:   1024,
+			Blocks: 8,
+		}, fsmeta.EntryKindRegular)
+		if err != nil || size != 1024 || allocated != 0 || !unavailable {
+			t.Fatalf("missing blocks = (%d, %d, %v, %v), want 1024/0/true/nil", size, allocated, unavailable, err)
+		}
+	})
+
+	t.Run("blocks overflow fails closed", func(t *testing.T) {
+		_, _, _, err := sizesFromStatx(statxRecord{
+			Mask:   statxSize | statxBlocks,
+			Blocks: math.MaxInt64/statxBlockBytes + 1,
+		}, fsmeta.EntryKindRegular)
+		assertErrorIs(t, err, ErrSafetyViolation)
+	})
+
+	t.Run("size overflow fails closed", func(t *testing.T) {
+		_, _, _, err := sizesFromStatx(statxRecord{
+			Mask:   statxSize | statxBlocks,
+			Size:   math.MaxInt64 + 1,
+			Blocks: 8,
+		}, fsmeta.EntryKindRegular)
+		assertErrorIs(t, err, ErrSafetyViolation)
+	})
+}

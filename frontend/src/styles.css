@@ -1107,6 +1107,228 @@ body {
   flex: 1 1 110px;
 }
 
+/* Largest Files (Phase 4A) */
+.largest-files-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.largest-files-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.metric-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.threshold-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.threshold-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.threshold-select {
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.threshold-select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.threshold-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.largest-files-alert {
+  margin: 0;
+}
+
+.largest-files-notice {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+}
+
+.largest-files-notice code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--text-primary);
+}
+
+.largest-files-caveat {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  border: 1px solid var(--border-subtle);
+}
+
+.largest-files-caveat-warning {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fde68a;
+}
+
+.largest-files-caveat-info {
+  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+  color: #bfdbfe;
+}
+
+.largest-files-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-inset);
+  border: 1px dashed var(--border-subtle);
+  text-align: center;
+}
+
+.largest-files-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.82rem;
+}
+
+.largest-files-table th {
+  padding: 8px 12px;
+  font-size: 0.73rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+  white-space: nowrap;
+}
+
+.largest-files-table th.col-active-metric {
+  color: #93c5fd;
+}
+
+.largest-files-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(39, 50, 68, 0.65);
+  vertical-align: top;
+  color: var(--text-secondary);
+}
+
+.largest-files-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.col-rank,
+.cell-rank {
+  width: 40px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.cell-size {
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.cell-size-primary {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.size-unavailable {
+  font-family: var(--font-sans);
+  font-style: italic;
+  color: #fcd34d;
+}
+
+.cell-muted {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.cell-accounting {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.file-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.file-tag-linked {
+  color: #c4b5fd;
+  border-color: rgba(196, 181, 253, 0.35);
+}
+
+.file-tag-dup {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.35);
+  background: var(--warning-soft);
+}
+
+.largest-files-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.largest-files-footer-meta {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.largest-files-footer-meta code {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-primary);
+}
+
 @media (max-width: 680px) {
   .app-frame {
     padding: 14px 12px 24px;

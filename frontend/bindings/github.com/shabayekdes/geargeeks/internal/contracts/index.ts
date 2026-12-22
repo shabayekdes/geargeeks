@@ -3,6 +3,9 @@
 
 export type {
     ErrorClassCount,
+    LargestFileItem,
+    LargestFilesQuery,
+    LargestFilesResult,
     ScanErrorSample,
     ScanErrorSummary,
     ScanProgressEvent,

@@ -94,13 +94,17 @@ func (h *fakeHandle) Close() error {
 }
 
 type fakeSource struct {
-	mu        sync.Mutex
-	anchor    *fakeHandle
-	workers   []*fakeHandle
-	readDirFn func(ctx context.Context, root *fakeHandle, task fsmeta.DirTask, batchSize int, sink fsmeta.DirSink) (fsmeta.SkipCounts, error)
+	mu            sync.Mutex
+	anchor        *fakeHandle
+	workers       []*fakeHandle
+	openRootCalls atomic.Int64
+	openWorkCalls atomic.Int64
+	readDirCalls  atomic.Int64
+	readDirFn     func(ctx context.Context, root *fakeHandle, task fsmeta.DirTask, batchSize int, sink fsmeta.DirSink) (fsmeta.SkipCounts, error)
 }
 
 func (s *fakeSource) OpenRoot(_ context.Context, _ fsmeta.RootRequest) (*fakeHandle, error) {
+	s.openRootCalls.Add(1)
 	h := &fakeHandle{
 		id:    fsmeta.FileIdentity{Availability: fsmeta.IdentityAvailable, VolumeID: 1, FileID: 1, Links: 1},
 		mount: fsmeta.MountIdentity{Kind: fsmeta.MountIDUnique, Value: 100},
@@ -112,6 +116,7 @@ func (s *fakeSource) OpenRoot(_ context.Context, _ fsmeta.RootRequest) (*fakeHan
 }
 
 func (s *fakeSource) OpenWorkerRoot(_ context.Context, anchor *fakeHandle) (*fakeHandle, error) {
+	s.openWorkCalls.Add(1)
 	h := &fakeHandle{id: anchor.id, mount: anchor.mount}
 	s.mu.Lock()
 	s.workers = append(s.workers, h)
@@ -120,6 +125,7 @@ func (s *fakeSource) OpenWorkerRoot(_ context.Context, anchor *fakeHandle) (*fak
 }
 
 func (s *fakeSource) ReadDir(ctx context.Context, root *fakeHandle, task fsmeta.DirTask, batchSize int, sink fsmeta.DirSink) (fsmeta.SkipCounts, error) {
+	s.readDirCalls.Add(1)
 	if s.readDirFn != nil {
 		return s.readDirFn(ctx, root, task, batchSize, sink)
 	}
