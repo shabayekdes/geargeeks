@@ -41,7 +41,7 @@ export interface ScanSessionState {
   validationError: string;
   actionError: string;
   initFailed: boolean;
-  startScan: () => Promise<void>;
+  startScan: (overridePath?: string) => Promise<void>;
   cancelScan: () => Promise<void>;
   refreshStatus: (scanID?: string) => Promise<void>;
   dismissError: () => void;
@@ -183,29 +183,21 @@ export function useScanSession(): ScanSessionState {
     };
   }, [recordTerminalIfNeeded]);
 
-  useEffect(() => {
-    if (!actionError) {
+  const startScan = useCallback(async (overridePath?: string) => {
+    if (initializing || inFlightActionRef.current || isActiveStatus(snapshot.Status)) {
       return;
     }
-    function handleWindowKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        dismissError();
-      }
-    }
-    window.addEventListener("keydown", handleWindowKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleWindowKeyDown);
-    };
-  }, [actionError, dismissError]);
-
-  const startScan = useCallback(async () => {
-    const validation = validateRootPathInput(rootPath);
+    const candidatePath = overridePath !== undefined ? overridePath : rootPath;
+    const validation = validateRootPathInput(candidatePath);
     if (validation) {
+      if (overridePath !== undefined) {
+        setRootPathRaw(overridePath);
+      }
       setValidationError(validation);
       return;
     }
-    if (inFlightActionRef.current || isActiveStatus(snapshot.Status)) {
-      return;
+    if (overridePath !== undefined) {
+      setRootPathRaw(overridePath);
     }
     inFlightActionRef.current = true;
     setValidationError("");
@@ -213,7 +205,7 @@ export function useScanSession(): ScanSessionState {
     setInitFailed(false);
     setStarting(true);
 
-    const requestedPath = rootPath.trim();
+    const requestedPath = candidatePath.trim();
     try {
       const raw = await ScanService.StartScan(requestedPath);
       if (!mountedRef.current) {
@@ -236,7 +228,7 @@ export function useScanSession(): ScanSessionState {
         setStarting(false);
       }
     }
-  }, [recordTerminalIfNeeded, rootPath, snapshot.Status]);
+  }, [initializing, recordTerminalIfNeeded, rootPath, snapshot.Status]);
 
   const cancelScan = useCallback(async () => {
     if (inFlightActionRef.current || !snapshot.ScanID || snapshot.Status !== "running") {

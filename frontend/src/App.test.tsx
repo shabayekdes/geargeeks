@@ -2,16 +2,22 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScanProgress, ScanTerminal } from "../bindings/events";
 import * as ScanService from "../bindings/github.com/shabayekdes/geargeeks/internal/app/scanservice";
+import * as VolumeService from "../bindings/github.com/shabayekdes/geargeeks/internal/app/volumeservice";
 import type {
   ScanProgressEvent,
   ScanSnapshot,
   ScanTerminalEvent,
+  VolumeInfo,
+  VolumeOverview,
 } from "../bindings/github.com/shabayekdes/geargeeks/internal/contracts/models";
 
 type EventCallback = (event: { name: string; data: unknown }) => void;
 
+const LIST_VOLUMES_METHOD_ID = 1595745115;
+
 const listeners = new Map<string, Set<EventCallback>>();
 const callByIDMock = vi.fn();
+const listVolumesMock = vi.fn();
 
 vi.mock("@wailsio/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@wailsio/runtime")>();
@@ -19,7 +25,12 @@ vi.mock("@wailsio/runtime", async (importOriginal) => {
     ...actual,
     Call: {
       ...actual.Call,
-      ByID: (...args: unknown[]) => callByIDMock(...args),
+      ByID: (...args: unknown[]) => {
+        if (args[0] === LIST_VOLUMES_METHOD_ID) {
+          return listVolumesMock(...args);
+        }
+        return callByIDMock(...args);
+      },
     },
     Events: {
       ...actual.Events,
@@ -75,10 +86,56 @@ function makeSnapshot(overrides: Partial<ScanSnapshot> = {}): ScanSnapshot {
   };
 }
 
+function makeVolumeOverview(overrides: Partial<VolumeOverview> = {}): VolumeOverview {
+  return {
+    CollectedAt: "2026-12-22T16:00:00Z",
+    Volumes: [],
+    HiddenPseudoCount: 0,
+    HiddenSystemCount: 0,
+    HiddenNetworkCount: 0,
+    Truncated: false,
+    ...overrides,
+  };
+}
+
+function makeVolumeInfo(overrides: Partial<VolumeInfo> = {}): VolumeInfo {
+  return {
+    ID: "vol-28-root",
+    DisplayName: "Root Filesystem",
+    DeviceName: "nvme0n1p2",
+    MountPoint: "/",
+    FilesystemType: "ext4",
+    SupportStatus: "supported",
+    SupportReason: "Officially supported ext4 filesystem for read-only scanning.",
+    AccessMode: "readwrite",
+    Removable: "no",
+    IsAlias: false,
+    PrimaryMountPoint: "",
+    Accessible: true,
+    UnavailableReason: "",
+    Capacity: {
+      Available: true,
+      TotalBytes: 100 * 1024 ** 3,
+      UsedBytes: 60 * 1024 ** 3,
+      AvailableBytes: 35 * 1024 ** 3,
+      ReservedBytes: 5 * 1024 ** 3,
+    },
+    Inodes: {
+      Available: true,
+      Total: 6_553_600,
+      Used: 524_288,
+      Free: 6_029_312,
+    },
+    ...overrides,
+  };
+}
+
 describe("Phase 3B Storage Analyzer desktop experience", () => {
   beforeEach(() => {
     listeners.clear();
     callByIDMock.mockReset();
+    listVolumesMock.mockReset();
+    listVolumesMock.mockResolvedValue(makeVolumeOverview());
   });
 
   afterEach(() => {
@@ -800,6 +857,410 @@ describe("Phase 3B Storage Analyzer desktop experience", () => {
     // Settling the in-flight RPC after unmount must not throw.
     await act(async () => {
       resolveStart(makeSnapshot({ ScanID: "scan-after-unmount", Status: "running", Sequence: 1 }));
+    });
+  });
+});
+
+describe("Phase 3C Volume Discovery & Storage Overview integration", () => {
+  beforeEach(() => {
+    listeners.clear();
+    callByIDMock.mockReset();
+    listVolumesMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("exposes strictly the approved VolumeService RPC method alongside ScanService", () => {
+    expect(Object.keys(VolumeService).sort()).toEqual(["ListVolumes"]);
+    expect(Object.keys(ScanService).sort()).toEqual(["CancelScan", "GetScanStatus", "StartScan"]);
+  });
+
+  it("renders loading, empty, error/retry, and escape-dismiss states for Storage Overview", async () => {
+    let resolveInitial!: (ov: VolumeOverview) => void;
+    const pendingVolumes = new Promise<VolumeOverview>((resolve) => {
+      resolveInitial = resolve;
+    });
+
+    callByIDMock.mockResolvedValueOnce(makeSnapshot());
+    listVolumesMock
+      .mockReturnValueOnce(pendingVolumes)
+      .mockRejectedValueOnce(new Error("app: volume discovery timed out"))
+      .mockResolvedValueOnce(
+        makeVolumeOverview({
+          HiddenPseudoCount: 14,
+          HiddenSystemCount: 22,
+          HiddenNetworkCount: 1,
+        })
+      );
+
+    render(<App />);
+
+    expect(screen.getByTestId("volumes-loading")).toBeTruthy();
+
+    await act(async () => {
+      resolveInitial(makeVolumeOverview());
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-empty")).toBeTruthy();
+    });
+
+    // Refresh fails -> error alert renders with Retry + Escape dismissal.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Volumes" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-error").textContent).toContain("timed out");
+    });
+
+    // Escape dismisses volume error alert cleanly.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("volumes-error")).toBeNull();
+    });
+
+    // Subsequent refresh succeeds and surfaces hidden mount counts.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Volumes" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-hidden-summary").textContent).toContain(
+        "22 snap/system · 14 virtual/pseudo · 1 network"
+      );
+    });
+  });
+
+  it("renders supported ext4, unsupported exFAT, inaccessible mounts, reserved space, aliases, and enforces scan policy", async () => {
+    const ext4Root = makeVolumeInfo();
+    const usbExfat = makeVolumeInfo({
+      ID: "vol-30-usb",
+      DisplayName: "USB_DRIVE",
+      DeviceName: "sda1",
+      MountPoint: "/media/user/USB_DRIVE",
+      FilesystemType: "exfat",
+      SupportStatus: "unsupported",
+      SupportReason: 'Filesystem "exfat" is not yet verified for official support; only ext4 is currently supported.',
+      AccessMode: "readonly",
+      Removable: "yes",
+      Inodes: { Available: false, Total: 0, Used: 0, Free: 0 },
+      Capacity: {
+        Available: true,
+        TotalBytes: 32 * 1024 ** 3,
+        UsedBytes: 8 * 1024 ** 3,
+        AvailableBytes: 24 * 1024 ** 3,
+        ReservedBytes: 0,
+      },
+    });
+    const restrictedMount = makeVolumeInfo({
+      ID: "vol-40-denied",
+      DisplayName: "restricted",
+      DeviceName: "sdb1",
+      MountPoint: "/mnt/restricted",
+      FilesystemType: "ext4",
+      SupportStatus: "supported",
+      Accessible: false,
+      UnavailableReason: "Permission denied accessing mount point.",
+      Capacity: {
+        Available: false,
+        TotalBytes: 0,
+        UsedBytes: 0,
+        AvailableBytes: 0,
+        ReservedBytes: 0,
+      },
+      Inodes: { Available: false, Total: 0, Used: 0, Free: 0 },
+    });
+    const bindAlias = makeVolumeInfo({
+      ID: "vol-41-bind",
+      DisplayName: "bind-data",
+      DeviceName: "nvme0n1p2",
+      MountPoint: "/mnt/bind-data",
+      FilesystemType: "ext4",
+      SupportStatus: "supported",
+      IsAlias: true,
+      PrimaryMountPoint: "/",
+    });
+
+    callByIDMock
+      .mockResolvedValueOnce(makeSnapshot())
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          ScanID: "scan-vol-1",
+          Status: "running",
+          Phase: "discovery",
+          Sequence: 1,
+        })
+      );
+
+    listVolumesMock.mockResolvedValueOnce(
+      makeVolumeOverview({
+        Volumes: [ext4Root, usbExfat, restrictedMount, bindAlias],
+      })
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-grid")).toBeTruthy();
+    });
+
+    // Root ext4 card displays capacity, reserved space, device basename, and enabled actions.
+    const rootCard = screen.getByTestId("volume-card-vol-28-root");
+    expect(rootCard.textContent).toContain("Root Filesystem");
+    expect(rootCard.textContent).toContain("nvme0n1p2");
+    expect(rootCard.textContent).toContain("Supported");
+    expect(rootCard.textContent).toContain("Reserved");
+    expect(rootCard.textContent).toContain("5.00 GiB");
+    expect(rootCard.textContent).toContain("524,288 / 6,553,600 used");
+
+    // Unsupported exFAT card displays Unsupported badge, Read-Only, Removable, Unavailable inodes, and disabled Scan.
+    const usbCard = screen.getByTestId("volume-card-vol-30-usb");
+    expect(usbCard.textContent).toContain("Unsupported");
+    expect(usbCard.textContent).toContain("Read-Only");
+    expect(usbCard.textContent).toContain("Removable");
+    expect(usbCard.textContent).toContain("Unavailable");
+    const usbScanBtn = screen.getByRole("button", { name: "Scan /media/user/USB_DRIVE" }) as HTMLButtonElement;
+    expect(usbScanBtn.disabled).toBe(true);
+
+    // Inaccessible card renders Capacity unavailable (never 0 B) and disabled Scan.
+    const deniedCard = screen.getByTestId("volume-card-vol-40-denied");
+    expect(screen.getByTestId("volume-unavailable-vol-40-denied").textContent).toContain(
+      "Permission denied accessing mount point."
+    );
+    expect(deniedCard.textContent).not.toContain("0 B total");
+    expect((screen.getByRole("button", { name: "Scan /mnt/restricted" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Bind alias clearly references its primary mount point.
+    expect(screen.getByTestId("volume-card-vol-41-bind").textContent).toContain("Bind / Alias of /");
+
+    // Select for Scan populates ScanControlBar root path input.
+    fireEvent.click(screen.getByRole("button", { name: "Select /mnt/bind-data for scan" }));
+    const input = screen.getByLabelText("Scan Root Directory") as HTMLInputElement;
+    expect(input.value).toBe("/mnt/bind-data");
+
+    // Direct Scan on supported ext4 "/" triggers StartScan("/") and disables volume Scan buttons while active.
+    fireEvent.click(screen.getByRole("button", { name: "Scan /" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("scan-status").textContent).toBe("Scanning");
+    });
+    expect(input.value).toBe("/");
+    expect((screen.getByRole("button", { name: "Scan /" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Scan completion updates scan metrics without mutating Storage Overview capacity figures (AC-SA-02).
+    act(() => {
+      emitRuntimeEvent(ScanTerminal, {
+        Snapshot: makeSnapshot({
+          ScanID: "scan-vol-1",
+          Status: "complete",
+          Phase: "finalized",
+          Sequence: 5,
+          Files: 12,
+          Directories: 3,
+          Sizes: {
+            LogicalBytes: 4096,
+            AllocatedBytes: 4096,
+            DeduplicatedLogicalBytes: 4096,
+            DeduplicatedAllocatedBytes: 4096,
+          },
+        }),
+      } satisfies ScanTerminalEvent);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("scan-status").textContent).toBe("Complete");
+    });
+    expect(screen.getByTestId("volume-card-vol-28-root").textContent).toContain("100 GiB total");
+    expect((screen.getByRole("button", { name: "Scan /" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("ignores stale overlapping volume responses, retains loaded cards on refresh error, recovers on Retry, and cleans up on unmount", async () => {
+    let resolveInitial!: (ov: VolumeOverview) => void;
+    const initialPending = new Promise<VolumeOverview>((resolve) => {
+      resolveInitial = resolve;
+    });
+
+    const initialRoot = makeVolumeInfo({
+      ID: "vol-initial",
+      DisplayName: "Root Filesystem",
+      Capacity: {
+        Available: true,
+        TotalBytes: 100 * 1024 ** 3,
+        UsedBytes: 50 * 1024 ** 3,
+        AvailableBytes: 45 * 1024 ** 3,
+        ReservedBytes: 5 * 1024 ** 3,
+      },
+    });
+    const refreshedRoot = makeVolumeInfo({
+      ID: "vol-refreshed",
+      DisplayName: "Root Filesystem",
+      Capacity: {
+        Available: true,
+        TotalBytes: 200 * 1024 ** 3,
+        UsedBytes: 80 * 1024 ** 3,
+        AvailableBytes: 110 * 1024 ** 3,
+        ReservedBytes: 10 * 1024 ** 3,
+      },
+    });
+
+    callByIDMock.mockResolvedValueOnce(makeSnapshot());
+    listVolumesMock
+      .mockReturnValueOnce(initialPending)
+      .mockRejectedValueOnce(new Error("app: unable to discover storage volumes"))
+      .mockResolvedValueOnce(makeVolumeOverview({ Volumes: [refreshedRoot] }));
+
+    render(<App />);
+    expect(screen.getByTestId("volumes-loading")).toBeTruthy();
+
+    await act(async () => {
+      resolveInitial(makeVolumeOverview({ Volumes: [initialRoot] }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("volume-card-vol-initial")).toBeTruthy();
+    });
+
+    // Refresh fails -> error alert appears while previously loaded volume card stays visible.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Volumes" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-error").textContent).toContain(
+        "Unable to read local storage volumes"
+      );
+    });
+    expect(screen.getByTestId("volume-card-vol-initial")).toBeTruthy();
+
+    // Clicking Retry inside volumes-error recovers and renders updated overview.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("volumes-error")).toBeNull();
+      expect(screen.getByTestId("volume-card-vol-refreshed")).toBeTruthy();
+    });
+
+    // Unmount while a subsequent refresh is still pending must not throw.
+    let resolveLate!: (ov: VolumeOverview) => void;
+    const latePending = new Promise<VolumeOverview>((resolve) => {
+      resolveLate = resolve;
+    });
+    listVolumesMock.mockReturnValueOnce(latePending);
+    const refreshBtn = screen.getByRole("button", { name: "Refresh Volumes" }) as HTMLButtonElement;
+    fireEvent.click(refreshBtn);
+    expect(listVolumesMock).toHaveBeenCalledTimes(4);
+    expect(refreshBtn.disabled).toBe(true);
+    expect(refreshBtn.textContent).toBe("Refreshing…");
+
+    // Concurrent refresh click while in-flight is deduplicated.
+    fireEvent.click(refreshBtn);
+    expect(listVolumesMock).toHaveBeenCalledTimes(4);
+
+    cleanup();
+    await act(async () => {
+      resolveLate(makeVolumeOverview({ Volumes: [initialRoot] }));
+    });
+  });
+
+  it("enforces AC-SA-02 reverse independence, rapid double-scan guard, focus/aria-pressed, zero-block/unknown UI, and coordinated Escape", async () => {
+    const ext4Root = makeVolumeInfo();
+    const ext4Home = makeVolumeInfo({
+      ID: "vol-home",
+      DisplayName: "Home",
+      DeviceName: "nvme0n1p3",
+      MountPoint: "/home",
+      FilesystemType: "ext4",
+      SupportStatus: "supported",
+      Accessible: true,
+    });
+    const zeroBlockVol = makeVolumeInfo({
+      ID: "vol-zero",
+      DisplayName: "zero-blocks",
+      DeviceName: "sdc1",
+      MountPoint: "/mnt/zero",
+      FilesystemType: "unknown",
+      SupportStatus: "unknown",
+      SupportReason: "Filesystem type could not be determined.",
+      Removable: "no",
+      Accessible: true,
+      Capacity: {
+        Available: true,
+        TotalBytes: 0,
+        UsedBytes: 0,
+        AvailableBytes: 0,
+        ReservedBytes: 0,
+      },
+    });
+
+    let resolveStart!: (snap: ScanSnapshot) => void;
+    const pendingStart = new Promise<ScanSnapshot>((resolve) => {
+      resolveStart = resolve;
+    });
+
+    callByIDMock
+      .mockResolvedValueOnce(makeSnapshot())
+      .mockReturnValueOnce(pendingStart);
+
+    listVolumesMock
+      .mockResolvedValueOnce(makeVolumeOverview({ Volumes: [ext4Root, ext4Home, zeroBlockVol] }))
+      .mockResolvedValueOnce(makeVolumeOverview({ Volumes: [ext4Root, ext4Home, zeroBlockVol] }));
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-grid")).toBeTruthy();
+    });
+
+    // Zero-block + unknown filesystem card renders Capacity unavailable (no 0 B / progressbar) and does not claim "Internal".
+    const zeroCard = screen.getByTestId("volume-card-vol-zero");
+    expect(zeroCard.textContent).toContain("Unknown");
+    expect(zeroCard.textContent).not.toContain("Internal");
+    expect(zeroCard.textContent).not.toContain("Removable");
+    expect(screen.getByTestId("volume-unavailable-vol-zero")).toBeTruthy();
+    expect(zeroCard.querySelector('[role="progressbar"]')).toBeNull();
+    expect((screen.getByRole("button", { name: "Select /mnt/zero for scan" }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Select for Scan sets rootPath, moves focus to #scan-root-input, and sets aria-pressed=true.
+    const selectHomeBtn = screen.getByRole("button", { name: "Select /home for scan" });
+    fireEvent.click(selectHomeBtn);
+    const input = screen.getByLabelText("Scan Root Directory") as HTMLInputElement;
+    expect(input.value).toBe("/home");
+    expect(document.activeElement).toBe(input);
+    expect(selectHomeBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Rapid double-click across two direct Scan buttons: first claims in-flight for "/",
+    // second for "/home" must be ignored without clobbering rootPath back to "/home".
+    fireEvent.click(screen.getByRole("button", { name: "Scan /" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scan /home" }));
+    expect(input.value).toBe("/");
+    expect(callByIDMock).toHaveBeenCalledTimes(2); // initial GetScanStatus + single StartScan("/")
+
+    await act(async () => {
+      resolveStart(makeSnapshot({ ScanID: "scan-rapid-1", Status: "running", Phase: "analysis", Sequence: 2 }));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("scan-status").textContent).toBe("Scanning");
+    });
+
+    // Reverse AC-SA-02 independence: refreshing volumes during an active scan does not alter scan state or rootPath.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Volumes" }));
+    await waitFor(() => {
+      expect(listVolumesMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByTestId("scan-status").textContent).toBe("Scanning");
+    expect(input.value).toBe("/");
+
+    // Coordinated Escape: when both volume error and scan error are visible, first Escape
+    // dismisses only the volume alert and second Escape dismisses the scan alert.
+    listVolumesMock.mockRejectedValueOnce(new Error("app: volume discovery timed out"));
+    callByIDMock.mockRejectedValueOnce(new Error("scan: cancel failed"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Volumes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel Scan" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("volumes-error")).toBeTruthy();
+      expect(screen.getAllByRole("alert")).toHaveLength(2);
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("volumes-error")).toBeNull();
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryAllByRole("alert")).toHaveLength(0);
     });
   });
 });

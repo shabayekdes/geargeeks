@@ -26,12 +26,14 @@ func init() {
 
 func main() {
 	scanService, scanLifecycle := app.NewLinuxScanApp()
+	volumeService := app.NewLinuxVolumeService()
 
 	desktopApp := application.New(application.Options{
 		Name:        "GearGeeks",
 		Description: "Read-only Linux storage scanner desktop application",
 		Services: []application.Service{
 			application.NewService(scanService),
+			application.NewService(volumeService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

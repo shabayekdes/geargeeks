@@ -192,6 +192,10 @@ func renderBindingProof() string {
 		reflect.TypeOf(contracts.LargestFilesQuery{}),
 		reflect.TypeOf(contracts.LargestFilesResult{}),
 		reflect.TypeOf(contracts.HistoryRecord{}),
+		reflect.TypeOf(contracts.VolumeCapacity{}),
+		reflect.TypeOf(contracts.VolumeInodes{}),
+		reflect.TypeOf(contracts.VolumeInfo{}),
+		reflect.TypeOf(contracts.VolumeOverview{}),
 	}
 	for _, typ := range types {
 		fmt.Fprintf(&b, "export interface %s {\n", typ.Name())

@@ -25,6 +25,9 @@ var allowedInternalImports = map[string]map[string]bool{
 		"internal/storage/fsmeta":    true,
 		"internal/storage/scanmodel": true,
 	},
+	"internal/storage/volume": {
+		"internal/storage/fsmeta": true,
+	},
 	"internal/history": {
 		"internal/storage/scanmodel": true,
 	},
@@ -37,6 +40,7 @@ var allowedInternalImports = map[string]map[string]bool{
 		"internal/storage/fsmeta":    true,
 		"internal/storage/scan":      true,
 		"internal/storage/scanmodel": true,
+		"internal/storage/volume":    true,
 	},
 	"internal/platform/linuxfs": {
 		"internal/storage/fsmeta": true,

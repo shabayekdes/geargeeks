@@ -125,3 +125,55 @@ type HistoryRecord struct {
 	DedupState                 string
 	ErrorCounts                []ErrorClassCount
 }
+
+// VolumeCapacity reports filesystem-level capacity statistics from statfs,
+// strictly separate from directory scan traversal totals. When Available is
+// false, byte fields must not be displayed as zero capacity.
+type VolumeCapacity struct {
+	Available      bool
+	TotalBytes     uint64
+	UsedBytes      uint64
+	AvailableBytes uint64
+	ReservedBytes  uint64
+}
+
+// VolumeInodes reports filesystem-level inode counts when exposed by the
+// filesystem. When Available is false, inode counts are unavailable.
+type VolumeInodes struct {
+	Available bool
+	Total     uint64
+	Used      uint64
+	Free      uint64
+}
+
+// VolumeInfo describes one discovered local storage volume for the Storage
+// Overview. MountPoint is local-only display context and must never be
+// persisted in scan history.
+type VolumeInfo struct {
+	ID                string
+	DisplayName       string
+	DeviceName        string
+	MountPoint        string
+	FilesystemType    string
+	SupportStatus     string
+	SupportReason     string
+	AccessMode        string
+	Removable         string
+	IsAlias           bool
+	PrimaryMountPoint string
+	Accessible        bool
+	UnavailableReason string
+	Capacity          VolumeCapacity
+	Inodes            VolumeInodes
+}
+
+// VolumeOverview is the point-in-time read-only storage overview response.
+// Slices emitted by mapping are always non-nil.
+type VolumeOverview struct {
+	CollectedAt        string
+	Volumes            []VolumeInfo
+	HiddenPseudoCount  uint64
+	HiddenSystemCount  uint64
+	HiddenNetworkCount uint64
+	Truncated          bool
+}
