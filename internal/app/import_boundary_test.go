@@ -45,6 +45,10 @@ var allowedInternalImports = map[string]map[string]bool{
 	"internal/platform/linuxfs": {
 		"internal/storage/fsmeta": true,
 	},
+	"internal/safety/paths": {
+		"internal/contracts":      true,
+		"internal/storage/fsmeta": true,
+	},
 }
 
 // allowedMainImports restricts the root Wails desktop entrypoint (package main)
