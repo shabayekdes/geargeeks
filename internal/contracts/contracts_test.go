@@ -201,6 +201,18 @@ func renderBindingProof() string {
 		reflect.TypeOf(contracts.VolumeInodes{}),
 		reflect.TypeOf(contracts.VolumeInfo{}),
 		reflect.TypeOf(contracts.VolumeOverview{}),
+		reflect.TypeOf(contracts.ProviderInfo{}),
+		reflect.TypeOf(contracts.CleanupCandidate{}),
+		reflect.TypeOf(contracts.ProtectedPathVerdict{}),
+		reflect.TypeOf(contracts.CleanupPreview{}),
+		reflect.TypeOf(contracts.CleanupPreviewItem{}),
+		reflect.TypeOf(contracts.CleanupDryRunResult{}),
+		reflect.TypeOf(contracts.CleanupDryRunItemOutcome{}),
+		reflect.TypeOf(contracts.ConfirmationToken{}),
+		reflect.TypeOf(contracts.RevalidationResult{}),
+		reflect.TypeOf(contracts.AuditIntent{}),
+		reflect.TypeOf(contracts.AuditItemOutcome{}),
+		reflect.TypeOf(contracts.AuditRecord{}),
 	}
 	for _, typ := range types {
 		fmt.Fprintf(&b, "export interface %s {\n", typ.Name())
