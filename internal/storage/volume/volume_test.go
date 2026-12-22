@@ -422,6 +422,53 @@ func TestDiscoverHandlesOverflowInconsistentStatsAndInaccessibleMounts(t *testin
 	}
 }
 
+func TestSanitizeProbeIssueWording(t *testing.T) {
+	tests := []struct {
+		name       string
+		issue      fsmeta.IssueKind
+		wantReason string
+	}{
+		{
+			name:       "permission denied",
+			issue:      fsmeta.IssuePermissionDenied,
+			wantReason: "Permission denied accessing mount point.",
+		},
+		{
+			name:       "not found or not directory",
+			issue:      fsmeta.IssueNotFound,
+			wantReason: "Volume mount point is missing, has vanished, or is no longer a directory.",
+		},
+		{
+			name:       "I/O",
+			issue:      fsmeta.IssueIO,
+			wantReason: "Filesystem I/O error while reading volume metadata.",
+		},
+		{
+			name:       "unsupported path or mount",
+			issue:      fsmeta.IssueUnsupported,
+			wantReason: "Volume mount point could not be verified safely because its path or mount is unsupported.",
+		},
+		{
+			name:       "resource limit",
+			issue:      fsmeta.IssueResourceLimit,
+			wantReason: "Internal resource limit reached while inspecting this volume.",
+		},
+		{
+			name:       "unknown issue",
+			issue:      fsmeta.IssueKind("unexpected"),
+			wantReason: "Volume could not be inspected.",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeProbeIssue(tc.issue); got != tc.wantReason {
+				t.Fatalf("sanitizeProbeIssue(%q) = %q, want %q", tc.issue, got, tc.wantReason)
+			}
+		})
+	}
+}
+
 func TestDiscoverErrorsAndTruncationBound(t *testing.T) {
 	if _, err := Discover(context.Background(), nil, nil); !errors.Is(err, ErrNilSource) {
 		t.Fatalf("nil source err = %v, want ErrNilSource", err)

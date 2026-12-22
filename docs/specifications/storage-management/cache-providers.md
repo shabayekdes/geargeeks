@@ -1,6 +1,6 @@
 # Cache Providers
 
-**Status:** Draft specification and seed catalog — pre-implementation. No providers are implemented. Path candidates must be validated on each platform before approval.
+**Status:** Draft specification and seed catalog — pre-implementation. No cleanup providers are implemented; cleanup remains **NO-GO**. Path candidates must be validated on each platform before approval.
 
 **Related:** [Smart Cleanup](smart-cleanup.md) · [Storage Analyzer](storage-analyzer.md) · [Protected Paths](protected-paths.md) · [Acceptance Criteria](acceptance-criteria.md) · [Cleanup Safety Policy](../../security/cleanup-safety-policy.md) · [ADR-0003](../../decisions/ADR-0003-cache-provider-registry.md)
 

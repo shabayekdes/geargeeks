@@ -1,6 +1,6 @@
 # Storage Management — Overview
 
-**Status:** Draft specification — pre-implementation. No scanner or cleanup code exists.
+**Status:** Draft specification. A narrow read-only Linux `amd64` volume-discovery and bounded metadata-scan baseline exists; cleanup and the remaining analyzer surfaces are not implemented.
 **Scope:** Modules M03 (Storage Management) and M04 (System Cleanup).
 **First delivery:** Storage Analyzer + Smart Cleanup.
 

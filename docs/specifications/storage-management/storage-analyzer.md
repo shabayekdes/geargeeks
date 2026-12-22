@@ -1,6 +1,6 @@
 # Storage Analyzer Specification
 
-**Status:** Draft specification — pre-implementation. No scanner exists.
+**Status:** Draft specification. A narrow read-only Linux `amd64` volume-discovery and bounded metadata-scan baseline exists; the full analyzer/query surface is not implemented.
 **Related:** [Storage Management Overview](overview.md) · [Smart Cleanup](smart-cleanup.md) · [Acceptance Criteria](acceptance-criteria.md) · [Storage Module Architecture](../../architecture/storage-module-architecture.md) · [ADR-0001](../../decisions/ADR-0001-storage-scanning-architecture.md) · [ADR-0004](../../decisions/ADR-0004-cross-platform-filesystem-abstraction.md)
 
 ## 1. Purpose

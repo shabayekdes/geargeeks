@@ -1,6 +1,5 @@
-# The repository is currently documentation-only. These rules anticipate the
-# Go, Wails v3, React, TypeScript, and Tailwind toolchains planned for the
-# application so build output and local machine files are not committed.
+# These rules keep Go, Wails v3, React, TypeScript, and Tailwind toolchain
+# build output and local machine files out of version control.
 
 # Operating system files
 .DS_Store

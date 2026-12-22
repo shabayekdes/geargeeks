@@ -1,6 +1,6 @@
 # Smart Cleanup Specification
 
-**Status:** Draft specification — pre-implementation. No cleanup code exists.
+**Status:** Draft specification — cleanup is not implemented and remains **NO-GO**.
 **Related:** [Storage Management Overview](overview.md) · [Storage Analyzer](storage-analyzer.md) · [Cache Providers](cache-providers.md) · [Protected Paths](protected-paths.md) · [Acceptance Criteria](acceptance-criteria.md) · [Cleanup Safety Policy](../../security/cleanup-safety-policy.md) · [ADR-0002](../../decisions/ADR-0002-cleanup-safety-model.md) · [ADR-0003](../../decisions/ADR-0003-cache-provider-registry.md)
 
 ## 1. Purpose and Scope

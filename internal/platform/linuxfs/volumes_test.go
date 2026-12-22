@@ -353,6 +353,78 @@ func TestVolumeSourceRejectsFakeProcfsAndOversizedMountInfo(t *testing.T) {
 	}
 }
 
+func TestClassifyProbeErrnoPreservesFailClosedClasses(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want fsmeta.IssueKind
+	}{
+		{name: "ENOENT not found", err: syscall.ENOENT, want: fsmeta.IssueNotFound},
+		{name: "ENOTDIR not found", err: syscall.ENOTDIR, want: fsmeta.IssueNotFound},
+		{name: "ELOOP unsupported", err: syscall.ELOOP, want: fsmeta.IssueUnsupported},
+		{name: "EXDEV unsupported", err: syscall.EXDEV, want: fsmeta.IssueUnsupported},
+		{name: "ENOSYS unsupported", err: syscall.ENOSYS, want: fsmeta.IssueUnsupported},
+		{name: "EACCES permission denied", err: syscall.EACCES, want: fsmeta.IssuePermissionDenied},
+		{name: "EMFILE resource limit", err: syscall.EMFILE, want: fsmeta.IssueResourceLimit},
+		{name: "EIO I/O", err: syscall.EIO, want: fsmeta.IssueIO},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyProbeErrno(tc.err); got != tc.want {
+				t.Fatalf("classifyProbeErrno(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVolumeSourceRejectsAutomountTriggerDescriptor(t *testing.T) {
+	mountInfo := `60 1 8:4 / /mnt/automount rw - ext4 /dev/sdd1 rw` + "\n"
+	ops := newFakeVolumeKernelOps(mountInfo)
+	ops.mounts["/mnt/automount"] = fakeMountTarget{
+		statxFn: func(mask uint32) (statxRecord, error) {
+			if mask&statxMntIDUnique != 0 {
+				return statxRecord{
+					Mask:           statxBasicStats | statxMntIDUnique,
+					Mode:           syscall.S_IFDIR | 0o755,
+					MountID:        0x1000000000000060,
+					Attributes:     statxAttrAutomount,
+					AttributesMask: statxAttrAutomount,
+				}, nil
+			}
+			// Return a valid legacy mount identity so removal of the automount
+			// trigger check would incorrectly make this volume accessible.
+			return statxRecord{
+				Mask:    statxBasicStats | statxMntID,
+				Mode:    syscall.S_IFDIR | 0o755,
+				MountID: 60,
+			}, nil
+		},
+		statfs: syscall.Statfs_t{
+			Frsize: 4096, Blocks: 100, Bfree: 50, Bavail: 40,
+		},
+	}
+
+	src := &VolumeSource{ops: ops}
+	snap, err := src.ListMounts(context.Background())
+	if err != nil {
+		t.Fatalf("ListMounts error: %v", err)
+	}
+	if len(ops.openFDs) != 0 {
+		t.Fatalf("leaked FDs after automount rejection: %d", len(ops.openFDs))
+	}
+	if ops.maxOpenFDs > 2 {
+		t.Fatalf("maxOpenFDs = %d, want <= 2", ops.maxOpenFDs)
+	}
+	if len(snap.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(snap.Entries))
+	}
+	entry := snap.Entries[0]
+	if entry.Accessible || entry.ProbeIssue != fsmeta.IssueUnsupported || entry.VerifiedMount.Kind != fsmeta.MountIDNone {
+		t.Fatalf("automount trigger must fail closed as unsupported: %+v", entry)
+	}
+}
+
 func TestVolumeSourcePermissionDeniedAndDisappearedMountIsolateFaults(t *testing.T) {
 	mountInfo := strings.Join([]string{
 		`10 1 8:1 / /mnt/denied rw - ext4 /dev/sda1 rw`,

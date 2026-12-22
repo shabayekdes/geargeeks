@@ -571,11 +571,11 @@ func sanitizeProbeIssue(issue fsmeta.IssueKind) string {
 	case fsmeta.IssuePermissionDenied:
 		return "Permission denied accessing mount point."
 	case fsmeta.IssueNotFound:
-		return "Volume is no longer mounted or vanished during inspection."
+		return "Volume mount point is missing, has vanished, or is no longer a directory."
 	case fsmeta.IssueIO:
 		return "Filesystem I/O error while reading volume metadata."
 	case fsmeta.IssueUnsupported:
-		return "Required Linux mount-identity verification is unavailable for this volume."
+		return "Volume mount point could not be verified safely because its path or mount is unsupported."
 	case fsmeta.IssueResourceLimit:
 		return "Internal resource limit reached while inspecting this volume."
 	default:

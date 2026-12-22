@@ -2,8 +2,8 @@
 
 Thank you for your interest in GearGeeks. This project aims to be a serious, long-lived desktop product. That means contributions are judged not only on whether a feature works, but on whether it is safe, transparent, cross-platform, and maintainable.
 
-> **Current phase: documentation and design.**
-> There is no application code yet. Please do not open pull requests containing Go packages, Wails scaffolding, or React components until the relevant design and architecture decisions have been approved. Documentation, platform research, threat analysis, and test-scenario design are welcome now.
+> **Current phase: read-only Linux baseline implemented; pre-release (updated 2026-12-22).**
+> Go packages, Wails v3 bindings, and React components exist for the read-only Linux `amd64` volume-discovery and bounded metadata-scanning baseline. Cleanup/mutation, persistence, packaging, new dependencies, and unverified platforms remain out of scope; P0 release is **NO-GO**. Contributions and review of the read-only baseline and its validation evidence are welcome; see the [Baseline Closure & Platform Validation Report](docs/reports/baseline-closure-platform-validation-report.md).
 
 ## Ways to Contribute
 
@@ -12,7 +12,8 @@ Thank you for your interest in GearGeeks. This project aims to be a serious, lon
 - Research platform behavior (Linux, Windows, macOS) needed by the filesystem adapters and cache providers.
 - Design synthetic test fixtures and reference scenarios.
 - Answer or refine the **Open Questions** recorded in the documentation.
-- Later: implement approved designs, tests, adapters, and UI.
+- Review and test the implemented read-only Linux baseline, its validation evidence, and approved specifications.
+- Propose changes to deferred capabilities only after their design and validation gates are explicitly approved.
 
 ## Before You Start
 
@@ -61,8 +62,9 @@ Cleanup providers are the most safety-sensitive part of GearGeeks. A provider pr
 
 Providers that delete by pattern, invoke shell commands, or depend on user-supplied configuration will receive additional scrutiny and may need an ADR.
 
-## Testing Expectations (When Code Exists)
+## Testing Expectations
 
+- Use the Go, frontend, and Wails validation commands recorded in the [Baseline Closure & Platform Validation Report](docs/reports/baseline-closure-platform-validation-report.md). Headless CI and jsdom tests do not replace real Ubuntu GNOME/GTK4/WebKitGTK desktop smoke.
 - Prefer deterministic unit tests and synthetic fixtures over tests against a contributor's real machine.
 - Destructive tests must operate only on temporary fixture trees and must guard against escaping their test root.
 - Real-system validation is opt-in, documented, and run on a dedicated machine, VM, or container — never on a contributor's everyday environment without explicit consent.
@@ -79,16 +81,15 @@ Providers that delete by pattern, invoke shell commands, or depend on user-suppl
 - A maintainer reviews documentation changes for consistency with the safety model and the product boundaries.
 - Do not create commits or push on another contributor's behalf without their approval.
 
-## Scope Boundaries for the Initial Documentation Phase
+## Current Scope Boundaries
 
 Out of scope until explicitly approved:
 
-- Go application code.
-- Wails application scaffolding.
-- React components.
-- Scanner or cleanup implementations.
-- New dependencies or infrastructure.
-- Claims of cross-platform support without implementation and testing.
+- Destructive cleanup or any filesystem mutation, provider cleanup enablement, elevation/helper/daemon, or arbitrary path deletion.
+- SQLite/history persistence, retained scan-detail/query surfaces (including largest-files RPC), and cleanup confirmation/audit storage.
+- OS single-instance locking changes, packaging/signing, or release claims.
+- New dependencies, toolchain changes, or CI hosting policy changes beyond the recorded minimal workflow.
+- Claims of Windows/macOS support, Ubuntu 24.04 live validation, non-ext4/non-GNOME support, or production readiness without recorded evidence.
 
 ## Security Reports
 
@@ -96,4 +97,4 @@ Do not open a public issue for vulnerabilities or data-loss risks. Follow [SECUR
 
 ## Licensing and Code of Conduct
 
-A license has not been chosen yet, and a Code of Conduct has not yet been adopted. Both are tracked as open questions in [Project Identity](docs/product/project-identity.md#open-questions). Contributions cannot be formally licensed until the project adopts a license; maintainers should settle this before accepting code.
+Apache License 2.0 has been selected by the project owner (D-01), but the canonical `LICENSE` file has not yet been added and a Code of Conduct has not yet been adopted. Until the canonical license file is present, do not treat the repository as having a complete license grant; contributions cannot be formally licensed until the license file and governance/CoC are in place. See the [Owner Decision Log](docs/reviews/owner-decision-log.md).

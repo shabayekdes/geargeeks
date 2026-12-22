@@ -1,6 +1,6 @@
 # Storage Module Architecture
 
-**Status:** Draft architecture proposal — pre-implementation, not approved. No Go packages, Wails scaffolding, or React components exist.
+**Status:** Draft architecture proposal — not approved. A narrow read-only Linux `amd64` baseline exists; the full package/interface architecture proposed here remains unratified.
 
 **Related:** [Storage Management Overview](../specifications/storage-management/overview.md) · [Storage Analyzer](../specifications/storage-management/storage-analyzer.md) · [Smart Cleanup](../specifications/storage-management/smart-cleanup.md) · [Cache Providers](../specifications/storage-management/cache-providers.md) · [Protected Paths](../specifications/storage-management/protected-paths.md) · [Cleanup Safety Policy](../security/cleanup-safety-policy.md) · ADRs: [0001](../decisions/ADR-0001-storage-scanning-architecture.md), [0002](../decisions/ADR-0002-cleanup-safety-model.md), [0003](../decisions/ADR-0003-cache-provider-registry.md), [0004](../decisions/ADR-0004-cross-platform-filesystem-abstraction.md)
 
