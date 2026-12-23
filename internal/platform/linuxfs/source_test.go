@@ -1633,14 +1633,9 @@ func TestFA03RealLinuxFSTransientBudgetPaths(t *testing.T) {
 				seen    = map[string]int{}
 				errs    = make([]error, workers)
 				wg      sync.WaitGroup
-				entered sync.WaitGroup
+				entered atomic.Int32
 				release = make(chan struct{})
 			)
-			entered.Add(workers)
-			go func() {
-				entered.Wait()
-				close(release)
-			}()
 			for i := 0; i < workers; i++ {
 				wg.Add(1)
 				go func(idx int) {
@@ -1659,7 +1654,9 @@ func TestFA03RealLinuxFSTransientBudgetPaths(t *testing.T) {
 								seen[e.Path]++
 							}
 							mu.Unlock()
-							entered.Done()
+							if entered.Add(1) == workers {
+								close(release)
+							}
 							select {
 							case <-release:
 								return nil
