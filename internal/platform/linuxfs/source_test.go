@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/shabayekdes/geargeeks/internal/storage/fsmeta"
@@ -1621,15 +1622,25 @@ func TestFA03RealLinuxFSTransientBudgetPaths(t *testing.T) {
 		}
 
 		t.Run("tight shared budget completes across 4 real workers without loss or duplicates", func(t *testing.T) {
-			// 4 real workers simultaneously need ~4 * (32 KiB + 4 KiB) ≈ 144 KiB;
-			// set 180 KiB so all 4 contend for batch space on the shared budget.
-			budget := &trackingBudget{limit: 180 * 1024}
+			// 4 real workers simultaneously need ~4 * (32 KiB + ~13 KiB of
+			// display paths and batch storage) ≈ 180 KiB; set 192 KiB so all 4
+			// can hold active batches concurrently while still constrained by
+			// the shared budget. A callback barrier makes that overlap
+			// deterministic instead of relying on goroutine scheduling.
+			budget := &trackingBudget{limit: 192 * 1024}
 			var (
-				mu   sync.Mutex
-				seen = map[string]int{}
-				errs = make([]error, workers)
-				wg   sync.WaitGroup
+				mu      sync.Mutex
+				seen    = map[string]int{}
+				errs    = make([]error, workers)
+				wg      sync.WaitGroup
+				entered sync.WaitGroup
+				release = make(chan struct{})
 			)
+			entered.Add(workers)
+			go func() {
+				entered.Wait()
+				close(release)
+			}()
 			for i := 0; i < workers; i++ {
 				wg.Add(1)
 				go func(idx int) {
@@ -1648,7 +1659,13 @@ func TestFA03RealLinuxFSTransientBudgetPaths(t *testing.T) {
 								seen[e.Path]++
 							}
 							mu.Unlock()
-							return nil
+							entered.Done()
+							select {
+							case <-release:
+								return nil
+							case <-time.After(5 * time.Second):
+								return errors.New("timed out waiting for workers to overlap")
+							}
 						},
 					})
 					errs[idx] = readErr
