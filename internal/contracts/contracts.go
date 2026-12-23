@@ -509,3 +509,58 @@ type AuditRecord struct {
 // ErrAuditUnavailable is returned when the audit store cannot be trusted or
 // written. Operations MUST NOT begin while this error is active (fail closed).
 var ErrAuditUnavailable = errors.New("cleanup: audit store unavailable or untrusted")
+
+// DiscoveryStatus reports whether a discovered provider candidate is present,
+// absent, inaccessible, or unverifiable.
+type DiscoveryStatus string
+
+const (
+	// DiscoveryStatusPresent means the candidate path exists and was stat'd
+	// successfully with trustworthy identity.
+	DiscoveryStatusPresent DiscoveryStatus = "present"
+	// DiscoveryStatusAbsent means the candidate path does not exist.
+	DiscoveryStatusAbsent DiscoveryStatus = "absent"
+	// DiscoveryStatusInaccessible means the path exists but could not be
+	// fully inspected (permission error, unsupported capability, etc.).
+	DiscoveryStatusInaccessible DiscoveryStatus = "inaccessible"
+	// DiscoveryStatusUnverifiable means the path could not be trusted
+	// (symlink, mount ambiguity, missing identity, unsupported filesystem).
+	DiscoveryStatusUnverifiable DiscoveryStatus = "unverifiable"
+)
+
+// DiscoveryEvidence holds read-only filesystem evidence for a discovered
+// candidate. All fields are metadata-only; no file contents are read.
+type DiscoveryEvidence struct {
+	FilesystemType     string // e.g. "ext4", "xfs", "vfat" (from statfs)
+	IsExt4             bool   // true when FilesystemType is "ext4" (P0 supported filesystem)
+	UID                uint32 // owner user ID (0 if unavailable)
+	GID                uint32 // owner group ID (0 if unavailable)
+	Mode               uint16 // permission bits (0 if unavailable)
+	VolumeID           uint64 // statx device major/minor encoded (0 if unavailable)
+	FileID             uint64 // statx inode number (0 if unavailable)
+	LinkCount          uint64 // hard link count (0 if unavailable)
+	AllocatedBytes     uint64 // allocated size from statx blocks (0 if unavailable)
+	AllocatedAvailable bool   // true if allocation metadata is available
+	MountID            uint64 // statx mount ID (0 if unavailable)
+	MountIDKind        string // statx mount ID kind string (empty if unavailable)
+	SymlinkDetected    bool   // true if path or an ancestor is a symlink/reparse point
+	MountBoundary      bool   // true if path crosses a mount boundary relative to protected root
+}
+
+// DiscoveryCandidate is one discovered path with its read-only evidence.
+type DiscoveryCandidate struct {
+	Path     string // local-only display context; never persisted
+	Status   DiscoveryStatus
+	Evidence DiscoveryEvidence
+	Verdict  *ProtectedPathVerdict // protected-path evaluation result (nil if not evaluated)
+	Reasons  []string              // human-readable reasons for the status
+}
+
+// DiscoveryResult is the result of discovering candidates for one provider.
+type DiscoveryResult struct {
+	ProviderID    string
+	ProviderName  string
+	Candidates    []DiscoveryCandidate
+	OverallStatus DiscoveryStatus
+	ScanErrors    []string // errors encountered during discovery (non-fatal)
+}

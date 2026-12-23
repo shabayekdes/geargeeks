@@ -15,6 +15,7 @@ import (
 const modulePath = "github.com/shabayekdes/geargeeks"
 
 var allowedInternalImports = map[string]map[string]bool{
+	"internal/contracts":         {},
 	"internal/storage/fsmeta":    {},
 	"internal/storage/scanmodel": {},
 	"internal/storage/analyzer": {
@@ -31,7 +32,6 @@ var allowedInternalImports = map[string]map[string]bool{
 	"internal/history": {
 		"internal/storage/scanmodel": true,
 	},
-	"internal/contracts": {},
 	"internal/app": {
 		"internal/contracts":         true,
 		"internal/history":           true,
@@ -41,6 +41,7 @@ var allowedInternalImports = map[string]map[string]bool{
 		"internal/storage/scan":      true,
 		"internal/storage/scanmodel": true,
 		"internal/storage/volume":    true,
+		"internal/safety/paths":      true,
 	},
 	"internal/platform/linuxfs": {
 		"internal/storage/fsmeta": true,

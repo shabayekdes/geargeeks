@@ -244,6 +244,264 @@ func (s *Source) OpenRoot(ctx context.Context, req fsmeta.RootRequest) (*RootAnc
 	}, nil
 }
 
+// Statfs returns filesystem statistics for path using statfs. This is used to
+// determine filesystem type (e.g. ext4) for provider discovery eligibility.
+// The path is resolved by the OS; symlinks in the path are followed by the
+// kernel for mount identification purposes only (not for cleanup targeting).
+func (s *Source) Statfs(path string) (*syscall.Statfs_t, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// Fstatfs returns filesystem statistics for an open file descriptor using
+// fstatfs. Unlike Statfs, this operates on an already-opened file descriptor
+// and cannot be subject to TOCTOU path replacement. Use this when the path has
+// already been validated with openat2(RESOLVE_NO_SYMLINKS) and you need
+// filesystem metadata for the same object.
+func (s *Source) Fstatfs(fd int) (*syscall.Statfs_t, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Fstatfs(fd, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// IsExt4 returns true if the filesystem at path is ext4 (magic number 0xEF53).
+// Deprecated: use StatAndStatfs instead to avoid TOCTOU between statx and
+// statfs. Statfs follows symlinks in the path, which can race with Stat().
+func (s *Source) IsExt4(path string) (bool, error) {
+	st, err := s.Statfs(path)
+	if err != nil {
+		return false, err
+	}
+	return st.Type == 0xEF53, nil
+}
+
+// StatAndStatfs performs statx and statfs on the same opened file descriptor,
+// ensuring both refer to the same filesystem object. This prevents TOCTOU
+// races where the path could be replaced between the statx and statfs calls.
+// The path is resolved with openat2(RESOLVE_NO_SYMLINKS), so symlinks in the
+// path are rejected before any metadata is read.
+func (s *Source) StatAndStatfs(ctx context.Context, path string) (*StatResult, *syscall.Statfs_t, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := validateRootPath(path); err != nil {
+		return nil, nil, err
+	}
+
+	ops := s.kernel()
+	how := openHow{
+		Flags:   syscall.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOCTTY,
+		Mode:    0,
+		Resolve: rootResolveFlags,
+	}
+	fd, err := openat2Ctx(ctx, ops, atFDCWD, path, how)
+	if err != nil {
+		// ENOENT means the path does not exist; ELOOP means a symlink loop;
+		// both are returned directly to the caller for status determination.
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ELOOP) {
+			return nil, nil, err
+		}
+		// ENOTDIR can mean a path component is a symlink; check via statx.
+		if errors.Is(err, syscall.ENOTDIR) && isSymlinkViaStatx(ctx, ops, atFDCWD, path) {
+			return nil, nil, err
+		}
+		return nil, nil, classifyRootOpenError(err)
+	}
+	defer ops.close(fd)
+
+	rec, err := statxCtx(ctx, ops, fd, "", atEmptyPath|atNoAutomount|atStatxSyncAsStat, statxRequestMask)
+	if err != nil {
+		return nil, nil, classifyStatxError(err)
+	}
+
+	kind, err := entryKindFromStatx(rec)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	mountID, err := mountIdentityFromStatx(rec)
+	if err != nil {
+		mountID = fsmeta.MountIdentity{Kind: fsmeta.MountIDNone}
+	}
+
+	var size int64
+	if rec.Mask&statxSize != 0 {
+		size = int64(rec.Size)
+	}
+
+	var allocated int64
+	allocatedAvailable := false
+	if rec.Mask&statxBlocks != 0 {
+		allocated = int64(rec.Blocks * statxBlockBytes)
+		allocatedAvailable = true
+	}
+
+	// statfs on the SAME file descriptor - no TOCTOU possible because the
+	// fd was opened with RESOLVE_NO_SYMLINKS and refers to a specific
+	// filesystem object that cannot be swapped out.
+	var st syscall.Statfs_t
+	if err := syscall.Fstatfs(fd, &st); err != nil {
+		return nil, nil, err
+	}
+
+	return &StatResult{
+		Path:               path,
+		Kind:               kind,
+		Mode:               uint16(rec.Mode & 0o7777),
+		UID:                rec.UID,
+		GID:                rec.GID,
+		Nlink:              uint64(rec.Nlink),
+		Inode:              rec.Inode,
+		DevMajor:           rec.DevMajor,
+		DevMinor:           rec.DevMinor,
+		Size:               size,
+		AllocatedBytes:     allocated,
+		AllocatedAvailable: allocatedAvailable,
+		MountID:            rec.MountID,
+		MountIDKind:        mountID.Kind,
+		MtimeSec:           rec.MtimeSec,
+		MtimeNsec:          rec.MtimeNsec,
+		Automount:          rec.AttributesMask&statxAttrAutomount != 0 && rec.Attributes&statxAttrAutomount != 0,
+	}, &st, nil
+}
+
+// StatResult holds complete statx metadata for a path, obtained without
+// following symlinks (AT_SYMLINK_NOFOLLOW). If the path is a symlink, Kind
+// reports EntryKindSymlink and the caller can decide how to handle it.
+type StatResult struct {
+	Path               string
+	Kind               fsmeta.EntryKind
+	Mode               uint16
+	UID                uint32
+	GID                uint32
+	Nlink              uint64
+	Inode              uint64
+	DevMajor           uint32
+	DevMinor           uint32
+	Size               int64
+	AllocatedBytes     int64
+	AllocatedAvailable bool
+	MountID            uint64
+	MountIDKind        fsmeta.MountIDKind
+	MtimeSec           int64
+	MtimeNsec          uint32
+	Automount          bool
+}
+
+// Stat performs statx on path with AT_SYMLINK_NOFOLLOW and returns complete
+// metadata without following symlinks. If path is a symlink, Kind reports
+// EntryKindSymlink and the caller can decide how to handle it. If the path
+// does not exist, the error from statx is returned directly.
+func (s *Source) Stat(ctx context.Context, path string) (*StatResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateRootPath(path); err != nil {
+		return nil, err
+	}
+
+	ops := s.kernel()
+	how := openHow{
+		Flags:   syscall.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOCTTY,
+		Mode:    0,
+		Resolve: rootResolveFlags,
+	}
+	fd, err := openat2Ctx(ctx, ops, atFDCWD, path, how)
+	if err != nil {
+		// ENOENT means the path does not exist; ELOOP means a symlink loop;
+		// both are returned directly to the caller for status determination.
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ELOOP) {
+			return nil, err
+		}
+		// ENOTDIR can mean a path component is a symlink; check via statx.
+		if errors.Is(err, syscall.ENOTDIR) && isSymlinkViaStatx(ctx, ops, atFDCWD, path) {
+			return nil, err
+		}
+		return nil, classifyRootOpenError(err)
+	}
+	defer ops.close(fd)
+
+	rec, err := statxCtx(ctx, ops, fd, "", atEmptyPath|atNoAutomount|atStatxSyncAsStat, statxRequestMask)
+	if err != nil {
+		return nil, classifyStatxError(err)
+	}
+
+	kind, err := entryKindFromStatx(rec)
+	if err != nil {
+		return nil, err
+	}
+
+	mountID, err := mountIdentityFromStatx(rec)
+	if err != nil {
+		mountID = fsmeta.MountIdentity{Kind: fsmeta.MountIDNone}
+	}
+
+	var size int64
+	if rec.Mask&statxSize != 0 {
+		size = int64(rec.Size)
+	}
+
+	var allocated int64
+	allocatedAvailable := false
+	if rec.Mask&statxBlocks != 0 {
+		allocated = int64(rec.Blocks * statxBlockBytes)
+		allocatedAvailable = true
+	}
+
+	return &StatResult{
+		Path:               path,
+		Kind:               kind,
+		Mode:               uint16(rec.Mode & 0o7777),
+		UID:                rec.UID,
+		GID:                rec.GID,
+		Nlink:              uint64(rec.Nlink),
+		Inode:              rec.Inode,
+		DevMajor:           rec.DevMajor,
+		DevMinor:           rec.DevMinor,
+		Size:               size,
+		AllocatedBytes:     allocated,
+		AllocatedAvailable: allocatedAvailable,
+		MountID:            rec.MountID,
+		MountIDKind:        mountID.Kind,
+		MtimeSec:           rec.MtimeSec,
+		MtimeNsec:          rec.MtimeNsec,
+		Automount:          rec.AttributesMask&statxAttrAutomount != 0 && rec.Attributes&statxAttrAutomount != 0,
+	}, nil
+}
+
+// IsNotExist reports whether err indicates the path does not exist (ENOENT).
+func (s *Source) IsNotExist(err error) bool {
+	return errors.Is(err, syscall.ENOENT)
+}
+
+// IsSymlinkLoop reports whether err indicates a symlink loop (ELOOP).
+func (s *Source) IsSymlinkLoop(err error) bool {
+	return errors.Is(err, syscall.ELOOP)
+}
+
+// IsSymlinkCandidate reports whether err indicates the path or an ancestor is
+// a symlink (ENOTDIR resolved via statx). Callers should treat this as a
+// symlink detection, not a hard failure.
+func (s *Source) IsSymlinkCandidate(err error) bool {
+	if !errors.Is(err, syscall.ENOTDIR) {
+		return false
+	}
+	// This is a best-effort check; if statx also fails, we conservatively
+	// treat it as a possible symlink.
+	return true
+}
+
 // OpenWorkerRoot creates an independent open file description for the anchored
 // root directory via openat2(anchor.fd, ".", RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|
 // RESOLVE_NO_MAGICLINKS|RESOLVE_NO_XDEV) and verifies both file identity and

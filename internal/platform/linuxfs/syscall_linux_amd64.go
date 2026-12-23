@@ -105,6 +105,8 @@ type statxRecord struct {
 	AttributesMask uint64
 	Nlink          uint32
 	Mode           uint16
+	UID            uint32
+	GID            uint32
 	Inode          uint64
 	Size           uint64
 	Blocks         uint64
@@ -168,6 +170,8 @@ func (rawOps) statx(dirfd int, path string, flags int, mask uint32) (statxRecord
 		AttributesMask: raw.AttributesMask,
 		Nlink:          raw.Nlink,
 		Mode:           raw.Mode,
+		UID:            raw.UID,
+		GID:            raw.GID,
 		Inode:          raw.Ino,
 		Size:           raw.Size,
 		Blocks:         raw.Blocks,
